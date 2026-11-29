@@ -1,1293 +1,442 @@
-// World in One Image, v1 — "Sunday 29 November 2026".
-// A single 1024x1024 newspaper page: 40 verified stories from the
-// morning window (00:00–06:00 UTC), three lead stories with art, ten
-// mid stories, twenty-seven one-line briefs, a locator map, a UTC
-// timeline and a date-check box. Real glyphs come from font.ts
-// (pre-rendered DejaVu / Liberation atlases); the masthead face runs
-// at size 84. Only Node 22 stdlib is used, no network, and the output
-// is deterministic — two runs produce the same bytes. All facts were
-// verified against live sources in research-29nov.md; nothing here is
-// invented. The page writes /output/entry.png.
+// main.ts — news-image-20261129 v2 "EDISI HASIL".
+// Sunday 29 November 2026, the COMPLETE day: results edition (Spain
+// results, OPEC+ decision, F1 Qatar GP, Davis Cup final, Cygnus launch,
+// Swiss results). 30 stories in 10 regions, big readable type, UTC strip,
+// simple world map with 13 pins, date-check box, numbers panel.
+// Single Node program (stdlib only): draws a 1024x1024 newspaper page
+// with real anti-aliased type from ./font.ts and writes /output/entry.png.
+// No network, no clock, no randomness — two runs are byte-identical.
+
 import { mkdirSync, writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
-import { drawText as fontDraw, measure as fontMeasure, wrap as fontWrap } from "./font.ts";
+import { measure, wrap, drawText } from "./font.ts";
 import type { Face, RGB } from "./font.ts";
 
-const PAGE_W = 1024;
-const PAGE_H = 1024;
+const W = 1024;
+const H = 1024;
 
-// ---------- palette ----------
-const CREAM: RGB = [246, 241, 229];
-const SOOT: RGB = [25, 25, 25];
-const SIGNAL: RGB = [179, 39, 30];
-const DEEP: RGB = [29, 53, 87];
-const JADE: RGB = [30, 107, 90];
-const OCHRE: RGB = [201, 162, 39];
-const PALE_SKY: RGB = [127, 179, 213];
-const OCEAN: RGB = [46, 110, 142];
-const DUNE: RGB = [232, 220, 195];
-const ASH: RGB = [107, 107, 107];
-const SNOW: RGB = [255, 255, 255];
-const COAL: RGB = [16, 16, 16];
-const SLATE: RGB = [32, 32, 36];
-const LEAF: RGB = [46, 125, 50];
-const HONEY: RGB = [178, 106, 0];
-const ROYAL: RGB = [29, 78, 137];
-const MIST: RGB = [210, 210, 205];
-const STONE: RGB = [150, 150, 145];
-const BAND: RGB = [26, 26, 30];
+// ---- palette ----
+const PAPER: RGB = [251, 250, 244];
+const INK: RGB = [17, 17, 17];
+const WHITE: RGB = [255, 255, 255];
+const RED: RGB = [179, 32, 44];
+const NAVY: RGB = [20, 38, 74];
+const GREY: RGB = [110, 110, 108];
+const LIGHTGREY: RGB = [205, 203, 196];
+const BLACK: RGB = [0, 0, 0];
+const PALE: RGB = [207, 207, 207];
+const OCEAN: RGB = [214, 228, 236];
+const LAND: RGB = [216, 210, 192];
+const LANDLINE: RGB = [138, 133, 120];
 
-// ---------- canvas ----------
-// A plain RGB buffer; every drawing call below writes into it.
-const pixels = new Uint8Array(PAGE_W * PAGE_H * 3);
-
-function setPixel(x: number, y: number, c: RGB): void {
-  if (x < 0 || y < 0 || x >= PAGE_W || y >= PAGE_H) return;
-  const i = (y * PAGE_W + x) * 3;
-  pixels[i] = c[0];
-  pixels[i + 1] = c[1];
-  pixels[i + 2] = c[2];
+// ---- framebuffer ----
+const fb = new Uint8Array(W * H * 3);
+for (let i = 0; i < W * H; i++) {
+  fb[i * 3] = PAPER[0]; fb[i * 3 + 1] = PAPER[1]; fb[i * 3 + 2] = PAPER[2];
 }
+let truncations = 0;
 
-function fillRect(x: number, y: number, w: number, h: number, c: RGB): void {
-  const x0 = Math.max(0, Math.round(x));
-  const y0 = Math.max(0, Math.round(y));
-  const x1 = Math.min(PAGE_W, Math.round(x + w));
-  const y1 = Math.min(PAGE_H, Math.round(y + h));
+function dot(x: number, y: number, c: RGB): void {
+  if (x < 0 || x >= W || y < 0 || y >= H) return;
+  const o = (y * W + x) * 3;
+  fb[o] = c[0]; fb[o + 1] = c[1]; fb[o + 2] = c[2];
+}
+function block(x: number, y: number, w: number, h: number, c: RGB): void {
+  const x0 = Math.max(0, Math.round(x)), y0 = Math.max(0, Math.round(y));
+  const x1 = Math.min(W, Math.round(x + w)), y1 = Math.min(H, Math.round(y + h));
   for (let yy = y0; yy < y1; yy++) {
     for (let xx = x0; xx < x1; xx++) {
-      const i = (yy * PAGE_W + xx) * 3;
-      pixels[i] = c[0];
-      pixels[i + 1] = c[1];
-      pixels[i + 2] = c[2];
+      const o = (yy * W + xx) * 3;
+      fb[o] = c[0]; fb[o + 1] = c[1]; fb[o + 2] = c[2];
     }
   }
 }
-
-function drawLine(x0: number, y0: number, x1: number, y1: number, c: RGB): void {
-  const dx = Math.abs(x1 - x0);
-  const dy = Math.abs(y1 - y0);
-  const sx = x0 < x1 ? 1 : -1;
-  const sy = y0 < y1 ? 1 : -1;
-  let err = dx - dy;
-  let x = x0;
-  let y = y0;
+function frame(x: number, y: number, w: number, h: number, t: number, c: RGB): void {
+  block(x, y, w, t, c); block(x, y + h - t, w, t, c);
+  block(x, y, t, h, c); block(x + w - t, y, t, h, c);
+}
+function hline(x0: number, x1: number, y: number, c: RGB): void {
+  block(Math.min(x0, x1), y, Math.abs(x1 - x0), 1, c);
+}
+function vline(x: number, y0: number, y1: number, c: RGB): void {
+  block(x, Math.min(y0, y1), 1, Math.abs(y1 - y0), c);
+}
+// Bresenham segment.
+function seg(x0: number, y0: number, x1: number, y1: number, c: RGB): void {
+  let ax = Math.round(x0), ay = Math.round(y0);
+  const bx = Math.round(x1), by = Math.round(y1);
+  const dx = Math.abs(bx - ax), dy = -Math.abs(by - ay);
+  const sx = ax < bx ? 1 : -1, sy = ay < by ? 1 : -1;
+  let e = dx + dy;
   for (;;) {
-    setPixel(x, y, c);
-    if (x === x1 && y === y1) break;
-    const e2 = 2 * err;
-    if (e2 > -dy) {
-      err -= dy;
-      x += sx;
+    dot(ax, ay, c);
+    if (ax === bx && ay === by) break;
+    const e2 = 2 * e;
+    if (e2 >= dy) { e += dy; ax += sx; }
+    if (e2 <= dx) { e += dx; ay += sy; }
+  }
+}
+function disc(cx: number, cy: number, r: number, c: RGB): void {
+  const rr = Math.round(r);
+  for (let yy = -rr; yy <= rr; yy++) {
+    for (let xx = -rr; xx <= rr; xx++) {
+      if (xx * xx + yy * yy <= rr * rr) dot(Math.round(cx) + xx, Math.round(cy) + yy, c);
     }
-    if (e2 < dx) {
-      err += dx;
-      y += sy;
-    }
   }
 }
-
-function fillDisc(cx: number, cy: number, r: number, c: RGB): void {
-  for (let dy = -r; dy <= r; dy++) {
-    const dx = Math.floor(Math.sqrt(r * r - dy * dy));
-    for (let xx = -dx; xx <= dx; xx++) setPixel(cx + xx, cy + dy, c);
+function ring(cx: number, cy: number, r: number, c: RGB): void {
+  const rr = Math.round(r);
+  for (let a = 0; a < 360; a += 2) {
+    const t = (a * Math.PI) / 180;
+    dot(Math.round(cx + rr * Math.cos(t)), Math.round(cy + rr * Math.sin(t)), c);
   }
 }
-
-function fillTri(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, c: RGB): void {
-  fillPoly(
-    [
-      [x0, y0],
-      [x1, y1],
-      [x2, y2],
-    ],
-    c,
-  );
-}
-
-function fillPoly(corners: number[][], c: RGB): void {
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const p of corners) {
-    minY = Math.min(minY, p[1]);
-    maxY = Math.max(maxY, p[1]);
-  }
-  for (let y = Math.ceil(minY); y <= Math.floor(maxY); y++) {
+// Scanline polygon fill (vertices as [x, y] pairs, integer screen coords).
+function polyfill(pts: [number, number][], c: RGB): void {
+  let ymin = H, ymax = 0;
+  for (const [, y] of pts) { ymin = Math.min(ymin, y); ymax = Math.max(ymax, y); }
+  for (let y = Math.max(0, ymin); y <= Math.min(H - 1, ymax); y++) {
     const xs: number[] = [];
-    for (let i = 0; i < corners.length; i++) {
-      const a = corners[i];
-      const b = corners[(i + 1) % corners.length];
-      if ((a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y)) {
-        xs.push(a[0] + ((y - a[1]) * (b[0] - a[0])) / (b[1] - a[1]));
+    for (let i = 0; i < pts.length; i++) {
+      const [x0, y0] = pts[i], [x1, y1] = pts[(i + 1) % pts.length];
+      if ((y0 <= y && y1 > y) || (y1 <= y && y0 > y)) {
+        xs.push(x0 + ((y - y0) / (y1 - y0)) * (x1 - x0));
       }
     }
-    xs.sort((p, q) => p - q);
+    xs.sort((a, b) => a - b);
     for (let k = 0; k + 1 < xs.length; k += 2) {
-      for (let x = Math.ceil(xs[k]); x <= Math.floor(xs[k + 1]); x++) {
-        setPixel(x, y, c);
-      }
+      const a = Math.max(0, Math.ceil(xs[k])), b = Math.min(W - 1, Math.floor(xs[k + 1]));
+      for (let x = a; x <= b; x++) dot(x, y, c);
     }
   }
 }
-
-function fillEllipse(cx: number, cy: number, radX: number, radY: number, c: RGB): void {
-  for (let dy = -radY; dy <= radY; dy++) {
-    const dx = Math.floor(radX * Math.sqrt(1 - (dy * dy) / (radY * radY)));
-    for (let xx = -dx; xx <= dx; xx++) setPixel(cx + xx, cy + dy, c);
+function polyline(pts: [number, number][], c: RGB): void {
+  for (let i = 0; i < pts.length; i++) {
+    const [x0, y0] = pts[i], [x1, y1] = pts[(i + 1) % pts.length];
+    seg(x0, y0, x1, y1, c);
   }
 }
 
-// Fractional coordinates inside a rectangle: fx/fy give absolute
-// positions, fw/fh give lengths, all rounded to whole pixels.
-function frame(x: number, y: number, w: number, h: number) {
-  return {
-    fx: (frac: number) => Math.round(x + frac * w),
-    fy: (frac: number) => Math.round(y + frac * h),
-    fw: (frac: number) => Math.round(frac * w),
-    fh: (frac: number) => Math.round(frac * h),
-  };
-}
-
-// ---------- real type (font.ts) ----------
-// y is the BASELINE. Returns the width drawn; missing glyphs count as
-// overflows.
-let overflows = 0;
-
-function drawText(x: number, y: number, text: string, face: Face, pxSize: number, c: RGB): number {
-  const r = fontDraw(pixels, PAGE_W, PAGE_H, Math.round(x), Math.round(y), text, face, pxSize, c);
-  overflows += r.missing;
+// ---- text helpers (every draw counts missing glyphs as truncations) ----
+function put(x: number, baseline: number, s: string, face: Face, size: number, c: RGB): number {
+  const r = drawText(fb, W, H, Math.round(x), Math.round(baseline), s, face, size, c);
+  truncations += r.missing;
   return r.w;
 }
-
-function drawTextCentred(cx: number, y: number, text: string, face: Face, pxSize: number, c: RGB): number {
-  const w = fontMeasure(text, face, pxSize);
-  return drawText(Math.round(cx - w / 2), y, text, face, pxSize, c);
+function putCentred(cx: number, baseline: number, s: string, face: Face, size: number, c: RGB): void {
+  put(cx - measure(s, face, size) / 2, baseline, s, face, size, c);
 }
-
-function measureText(text: string, face: Face, pxSize: number): number {
-  return fontMeasure(text, face, pxSize);
+function putRight(x1: number, baseline: number, s: string, face: Face, size: number, c: RGB): void {
+  put(x1 - measure(s, face, size), baseline, s, face, size, c);
 }
-
-// Draw lines that fontWrap already wrapped; count an overflow when a
-// line is too wide or there are too many lines for the box.
-function drawWrapped(
-  x: number,
-  y: number,
-  lines: string[],
-  face: Face,
-  pxSize: number,
-  c: RGB,
-  maxW: number,
-  lineH: number,
-  maxLines: number,
-): void {
-  if (lines.length > maxLines) overflows++;
-  const n = Math.min(lines.length, maxLines);
-  for (let i = 0; i < n; i++) {
-    if (measureText(lines[i], face, pxSize) > maxW) overflows++;
-    drawText(x, y + i * lineH, lines[i], face, pxSize, c);
+// Wrapped paragraph; lines beyond maxLines count as truncations and are cut.
+function para(x: number, firstBase: number, lh: number, s: string, face: Face, size: number, maxW: number, maxLines: number, c: RGB): void {
+  const lines = wrap(s, face, size, maxW);
+  if (lines.length > maxLines) truncations += lines.length - maxLines;
+  for (let i = 0; i < Math.min(lines.length, maxLines); i++) {
+    put(x, firstBase + i * lh, lines[i], face, size, c);
   }
 }
 
-// ---------- PNG encoder ----------
-const CRC = new Int32Array(256);
-for (let n = 0; n < 256; n++) {
-  let cc = n;
-  for (let k = 0; k < 8; k++) {
-    cc = cc & 1 ? 0xedb88320 ^ (cc >>> 1) : cc >>> 1;
+// ---- PNG encoder (filter 0, zlib level 9; deterministic) ----
+const CRC_TABLE: Uint32Array = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
   }
-  CRC[n] = cc;
-}
-
-function crc(data: Uint8Array): number {
+  return t;
+})();
+function crc32(buf: Buffer): number {
   let c = 0xffffffff;
-  for (let i = 0; i < data.length; i++) {
-    c = CRC[(c ^ data[i]) & 0xff] ^ (c >>> 8);
-  }
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
-
-function pngChunk(type: string, data: Uint8Array): Uint8Array {
-  const out = new Uint8Array(12 + data.length);
-  const dv = new DataView(out.buffer);
-  dv.setUint32(0, data.length);
-  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
-  out.set(data, 8);
-  const crcInput = new Uint8Array(4 + data.length);
-  crcInput.set(out.subarray(4, 8 + data.length));
-  dv.setUint32(8 + data.length, crc(crcInput));
+function pngChunk(type: string, data: Buffer): Buffer {
+  const out = Buffer.alloc(12 + data.length);
+  out.writeUInt32BE(data.length, 0);
+  out.write(type, 4, "ascii");
+  data.copy(out, 8);
+  out.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, "ascii"), data])), 8 + data.length);
   return out;
 }
-
-function encodePng(): Uint8Array {
-  const raw = new Uint8Array(PAGE_H * (1 + PAGE_W * 3));
-  for (let y = 0; y < PAGE_H; y++) {
-    raw[y * (1 + PAGE_W * 3)] = 0;
-    raw.set(
-      pixels.subarray(y * PAGE_W * 3, (y + 1) * PAGE_W * 3),
-      y * (1 + PAGE_W * 3) + 1,
-    );
+function encodePNG(): Buffer {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4);
+  ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+  const raw = Buffer.alloc(H * (1 + W * 3));
+  for (let y = 0; y < H; y++) {
+    raw[y * (1 + W * 3)] = 0;
+    raw.set(fb.subarray(y * W * 3, (y + 1) * W * 3), y * (1 + W * 3) + 1);
   }
   const idat = deflateSync(raw, { level: 9 });
-  const ihdr = new Uint8Array(13);
-  const dv = new DataView(ihdr.buffer);
-  dv.setUint32(0, PAGE_W);
-  dv.setUint32(4, PAGE_H);
-  ihdr[8] = 8;
-  ihdr[9] = 2;
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
-  const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-  const parts = [
-    sig,
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     pngChunk("IHDR", ihdr),
     pngChunk("IDAT", idat),
-    pngChunk("IEND", new Uint8Array(0)),
-  ];
-  const total = parts.reduce((a, p) => a + p.length, 0);
-  const out = new Uint8Array(total);
-  let o = 0;
-  for (const p of parts) {
-    out.set(p, o);
-    o += p.length;
-  }
-  return out;
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
 }
 
-// ---------- data ----------
-// Every fact below was verified in the v1 research (research-29nov.md
-// and V1-BRIEF.md); nothing is invented. Headlines are sentence case —
-// that is what the top entries on the board use. `figure` is the black
-// stat strip drawn across each scene: one hard number per story.
-// `takeaway` is the "why it matters" line printed under lead stories.
-type NewsItem = {
-  id: number;
-  city: string;
-  tag: string;
-  title: string;
-  deck: string;
-  takeaway?: string;
-  source: string;
-  flag: string;
-  figure: string;
-};
-
-const LEAD_STORIES: NewsItem[] = [
-  {
-    id: 1,
-    city: "MADRID",
-    tag: "VOTE",
-    title: "Spain votes in snap poll",
-    deck: "38.6m voters pick 350 seats; PP ~31.4%, PSOE 29.1%. PP+Vox projected 187–189.",
-    takeaway: "WHY IT MATTERS: first results due ~20:00 UTC; no winner yet.",
-    source: "REUTERS · LE MONDE · EL PAIS",
-    flag: "REPORTED",
-    figure: "38.6M VOTERS",
-  },
-  {
-    id: 2,
-    city: "STRAIT OF HORMUZ",
-    tag: "CLAIM",
-    title: "Iran navy claims tanker hit mine",
-    deck: "Artesh says a tanker hit a mine east of the Strait; 3 tankers in a restricted zone, AIS off. CENTCOM disputes it.",
-    takeaway: "WHY IT MATTERS: 146 incidents confirmed in the Strait this year.",
-    source: "ANADOLU · ANI",
-    flag: "CLAIM",
-    figure: "146 INCIDENTS",
-  },
-  {
-    id: 3,
-    city: "TAIPEI",
-    tag: "VOTE",
-    title: "Taiwan count ends, KMT leads",
-    deck: "KMT 11 mayors, DPP 10; Chiang holds Taipei (53.72%); referendum passes 7.43m–4.56m.",
-    takeaway: "WHY IT MATTERS: Beijing says reunification 'cannot be stopped'.",
-    source: "CEC · REUTERS",
-    flag: "OFFICIAL",
-    figure: "7,434,677 YES",
-  },
+// ---- content (all figures verified against research-29nov-v2.md) ----
+type Hero = { n: number; place: string; head: string; body: string; stat: string; src: string; band: RGB };
+const HEROES: Hero[] = [
+  { n: 1, place: "MADRID · SPAIN DECIDES", head: "PP wins Spain, Sanchez concedes",
+    body: "Provisional, 95.5% counted: PP 133 seats (32.5%), PSOE 115, Vox 52. Right bloc 187 beats the 176 majority; turnout 79.44%.",
+    stat: "PP 133 · PSOE 115 · VOX 52 — BLOC 187", src: "REUTERS · INTERIOR MINISTRY · PROVISIONAL", band: RED },
+  { n: 2, place: "VIENNA · OIL", head: "OPEC+ freezes output, quotas put off to June",
+    body: "Q1 2027 targets unchanged; capacity review delayed after Iraq challenge (assessed 4.9m b/d, claims 5.2m). No 2027 quotas published.",
+    stat: "Q1 2027 UNCHANGED · DECISION 6 JUNE 2027", src: "REUTERS · OPEC STATEMENT", band: NAVY },
+  { n: 3, place: "LUSAIL · QATAR GP", head: "Antonelli wins Qatar as debris ruins Russell",
+    body: "Antonelli (Mercedes) 1:23:58.209, 57 laps, his 10th win of the season. Russell 2nd, +31.476, after ~10s lost clearing debris at his 2nd stop.",
+    stat: "ANTONELLI 1:23:58.209 · RUSSELL +31.476", src: "REUTERS · FIA", band: [15, 122, 61] },
 ];
 
-const MID_STORIES: NewsItem[] = [
-  {
-    id: 4,
-    city: "KYIV",
-    tag: "WAR",
-    title: "Zelenskyy rejects Trump deal",
-    deck: "Rejects a deal making Ukraine pay for Russia's war.",
-    source: "AL JAZEERA · BBC",
-    flag: "REPORTED",
-    figure: "TALKS RESUME DEC",
-  },
-  {
-    id: 5,
-    city: "MOE BYE",
-    tag: "STRIKE",
-    title: "Myanmar toll reaches 59",
-    deck: "Tally: 21 at a wedding, 9 at a market, 29 in school strikes.",
-    source: "YONHAP · BBC",
-    flag: "REPORTED",
-    figure: "59 KILLED",
-  },
-  {
-    id: 6,
-    city: "ILOCOS NORTE",
-    tag: "SEA",
-    title: "Manila challenges Chinese vessel",
-    deck: "Coast Guard challenges research vessel in EEZ.",
-    source: "REUTERS",
-    flag: "REPORTED",
-    figure: "IN THE EEZ",
-  },
-  {
-    id: 7,
-    city: "GAZA CITY",
-    tag: "TOLL",
-    title: "Gaza toll: 10 killed Sunday",
-    deck: "4 at Palestine Square, 5 in Khan Younis, 1 at sea.",
-    source: "TRT",
-    flag: "REPORTED",
-    figure: "10 KILLED",
-  },
-  {
-    id: 8,
-    city: "HERZLIYA",
-    tag: "POLITICS",
-    title: "Netanyahu, Eisenkot to meet",
-    deck: "Meet Sunday after the rotation offer; Likud 27, Yashar 21.",
-    source: "REUTERS · BBC",
-    flag: "REPORTED",
-    figure: "MEETING SUNDAY",
-  },
-  {
-    id: 9,
-    city: "QUITO",
-    tag: "VOTE",
-    title: "Ecuador votes for mayors",
-    deck: "13.8m pick 222 mayors, 23 prefects; results tonight.",
-    source: "REUTERS · AP",
-    flag: "REPORTED",
-    figure: "13.8M VOTERS",
-  },
-  {
-    id: 10,
-    city: "CHRISTCHURCH",
-    tag: "CRICKET",
-    title: "India 206/8 at lunch, day 3",
-    deck: "India reply to New Zealand's 356 in the 2nd Test.",
-    source: "REUTERS",
-    flag: "REPORTED",
-    figure: "206/8 AT LUNCH",
-  },
-  {
-    id: 11,
-    city: "COLUMBUS, OHIO",
-    tag: "FOOTBALL",
-    title: "Ohio State shut out Michigan",
-    deck: "45–0, first shutout since 1962; Smith 3 TDs, Jackson 170 yds.",
-    source: "USA TODAY",
-    flag: "OFFICIAL",
-    figure: "45–0 SHUTOUT",
-  },
-  {
-    id: 12,
-    city: "WELLINGTON",
-    tag: "POLITICS",
-    title: "Luxon opens coalition talks",
-    deck: "Opportunity's Wong in talks; National 40, ACT 13.",
-    source: "REUTERS",
-    flag: "REPORTED",
-    figure: "7 SEATS IN PLAY",
-  },
-  {
-    id: 13,
-    city: "BERN",
-    tag: "VOTE",
-    title: "Swiss vote on arms exports",
-    deck: "Exports to 36 western states, even those at war.",
-    source: "REUTERS",
-    flag: "REPORTED",
-    figure: "36 COUNTRIES",
-  },
+type Mid = { place: string; head: string; body: string; stat: string; src: string };
+const MIDS: Mid[] = [
+  { place: "BOLOGNA", head: "Italy win Davis Cup, fourth straight", body: "Musetti wins two points; Italy beat Spain 2–1 in the final.", stat: "ITALY 2–1 SPAIN", src: "REUTERS · ATP" },
+  { place: "TAIPEI", head: "Taiwan count ends, referendum passes", body: "Yes wins 7,434,677–4,557,768; KMT 11 mayors, DPP 10.", stat: "7,434,677 YES", src: "CEC · REUTERS" },
+  { place: "STRAIT OF HORMUZ", head: "Iran navy claims tanker hit a mine", body: "Artesh says a tanker hit a mine; CENTCOM disputes it.", stat: "CLAIM — UNVERIFIED", src: "ANADOLU · ANI" },
+  { place: "TEL AVIV", head: "Netanyahu–Eisenkot unity talks collapse", body: "Kirya meeting ends with no deal and no more talks.", stat: "BLOCS 53 VS 48", src: "CNN · REUTERS" },
+  { place: "KYIV", head: "Zelenskyy rejects Trump deal", body: "No deal that makes Ukraine pay for Russia's war.", stat: "TALKS RESUME DEC", src: "AL JAZEERA · BBC" },
+  { place: "YANGON", head: "Myanmar toll reaches 59", body: "Tally: 21 at a wedding, 9 at a market, 29 at schools.", stat: "59 KILLED", src: "YONHAP · BBC" },
+  { place: "BERN", head: "Swiss ease arms exports, 54.3%", body: "1,439,715 yes, 1,212,223 no; exports to 36 partners at war.", stat: "54.3% YES", src: "REUTERS · FSO" },
+  { place: "QUITO", head: "Ecuador votes, no results yet", body: "13.8m pick 222 mayors; CNE runs no quick count.", stat: "13.8M VOTERS", src: "REUTERS · AP" },
+  { place: "CAPE CANAVERAL", head: "Cygnus launches 4,990 kg to the ISS", body: "Falcon 9 lifts off 15:47 UTC; booster lands; arrival Dec 1.", stat: "4,990 KG CARGO", src: "NASA SPACEFLIGHT" },
+  { place: "CHRISTCHURCH", head: "New Zealand lead India by 243", body: "Jurel 88 saves India; Conway 51, Ravindra 46*.", stat: "NZ 356 & 133/3", src: "CRICBUZZ" },
 ];
 
-// One-line briefs, numbered 14–40, each with its source. No accented
-// letters anywhere (the glyph set has none): ALAVES, not Alavés. Every
-// "line (SOURCE)" was measured at 211px or less at sans 12 + sans 10
-// against the 234px column pitch. Auburn's Iron Bowl score is NOT
-// verified, so no score is printed. The Iran Starlink brief is
-// date-borderline (WaPo Saturday US time / Sunday 04:23 UTC) and the
-// drones-UK brief is single-source via a digest; both are flagged in
-// research-29nov.md, not on the page.
-const BRIEF_ITEMS: { id: number; line: string; source: string }[] = [
-  { id: 14, line: "Ukraine curbs strike reporting", source: "ANI" },
-  { id: 15, line: "Iran used Starlink in attacks", source: "WaPo" },
-  { id: 16, line: "Uber driver dies of assault", source: "Reuters" },
-  { id: 17, line: "Lebanon: 1 dead, 7 hurt", source: "Health Min" },
-  { id: 18, line: "EU condemns Gaza violations", source: "EU" },
-  { id: 19, line: "Taiwan MAC seeks dialogue", source: "MAC" },
-  { id: 20, line: "Yunlin decided by 173 votes", source: "CEC" },
-  { id: 21, line: "Referendum No. 22 passes", source: "CEC" },
-  { id: 22, line: "Chiang holds Taipei 781,312", source: "CEC" },
-  { id: 23, line: "Afghan school blast kills 10", source: "BBC" },
-  { id: 24, line: "OpenAI countersues Apple", source: "BBC" },
-  { id: 25, line: "UK cyberattack hits welfare", source: "BBC" },
-  { id: 26, line: "Google halts Belgium AI hub", source: "BBC" },
-  { id: 27, line: "MSF: 2 staff killed in Gaza", source: "BBC" },
-  { id: 28, line: "WWE star Bronson Reed dies", source: "BBC" },
-  { id: 29, line: "Bucks 119–111 Thunder", source: "NBA" },
-  { id: 30, line: "Rockets 131–93 76ers", source: "NBA" },
-  { id: 31, line: "Bulls 108–107 Pacers", source: "NBA" },
-  { id: 32, line: "Avalanche 6–3 Sharks", source: "NHL" },
-  { id: 33, line: "Kings 5–4 Ducks", source: "NHL" },
-  { id: 34, line: "Oilers 3–2 Kraken (OT)", source: "NHL" },
-  { id: 35, line: "Washington 33–27 Oregon", source: "NCAA" },
-  { id: 36, line: "Penn State 27–26 Maryland", source: "NCAA" },
-  { id: 37, line: "Auburn stun No. 6 Alabama", source: "ESPN" },
-  { id: 38, line: "LAFC 4–1 St. Louis City", source: "MLS" },
-  { id: 39, line: "Devils 2–1 Jets", source: "NHL" },
-  { id: 40, line: "US stops Iran-linked drones", source: "FT" },
+type Brief = { text: string; src: string };
+const BRIEFS: Brief[] = [
+  { text: "Gaza toll: 8 killed Sunday — 5 in Khan Younis, 3 in Gaza City", src: "AP" },
+  { text: "Philippines challenges Chinese research vessel off Ilocos Norte", src: "Reuters" },
+  { text: "Lebanon: 1 killed, 7 injured in Israeli strikes Sunday", src: "Health Min" },
+  { text: "Pakistan sends troops to Saudi Arabia, announced Sunday", src: "Reuters" },
+  { text: "Crete migrant surge: 1,000+ rescued Sat, 190 Sun", src: "Reuters" },
+  { text: "Ukraine restricts reporting on Russian strike damage", src: "ANI" },
+  { text: "Iran used Starlink in attacks on US forces, report says", src: "WaPo" },
+  { text: "Afghanistan school blast: 10 students killed, 100+ injured in Kunar", src: "BBC" },
+  { text: "OpenAI counter-sues Apple over trade secrets", src: "BBC" },
+  { text: "UK government confirms cyber attack; pension systems offline", src: "BBC" },
+  { text: "Google halts 'illegal construction' of Belgian AI data centre", src: "BBC" },
+  { text: "Mike Love, Beach Boys co-founder, dies aged 85", src: "AP" },
+  { text: "Ohio State 45–0 Michigan — record shutout, first since 1962", src: "USA Today" },
+  { text: "NFL Sunday: Giants 34–30 Colts; Texans 26–23 Ravens in OT", src: "Sportradar" },
+  { text: "Arsenal 2–2 Man City: Timber 83' rescues leaders, 6 pts clear", src: "Reuters" },
+  { text: "US weather: 63m+ under alerts Sunday; 1,600+ flights delayed", src: "CBS" },
+  { text: "DRC Ebola toll passes 6,000: 6,025 dead, 12,254 cases", src: "Reuters" },
 ];
 
-// The numbers panel: one figure and its label, from six DISTINCT
-// stories. (Taiwan's figures still live in lead story 3's deck; the
-// referendum yes-votes figure is the panel's Taiwan entry, the count
-// itself is story 3's.)
-const KEY_FIGURES: { figure: string; label: string }[] = [
-  { figure: "38.6m", label: "SPAIN VOTERS" },
-  { figure: "146", label: "HORMUZ INCIDENTS" },
-  { figure: "7,434,677", label: "REFERENDUM YES" },
-  { figure: "59", label: "MYANMAR TOLL" },
-  { figure: "10", label: "KILLED IN GAZA" },
-  { figure: "13.8m", label: "ECUADOR VOTERS" },
+const NUMBERS: [string, string][] = [
+  ["187", "RIGHT-BLOC SEATS, SPAIN"],
+  ["7,434,677", "REFERENDUM YES, TAIWAN"],
+  ["4,990", "KG CARGO, CYGNUS"],
+  ["59", "MYANMAR TOLL"],
+  ["6,025", "DRC EBOLA DEATHS"],
+  ["63,000,000", "AMERICANS UNDER ALERTS"],
 ];
 
-// Region chips: a region name and how many of the 40 stories belong to
-// it; the counts sum to 40. Recounted from the v1 story list (see
-// research-29nov.md): EAST ASIA 5 (Taiwan, Taiwan MAC, Yunlin,
-// referendum, Chiang) · MID EAST 7 (Hormuz, Gaza toll, Netanyahu, Iran
-// Starlink, Lebanon, MSF Gaza, EU Gaza condemn) · W. EUROPE 5 (Spain,
-// Swiss vote, UK cyber, Google Belgium, US drones UK base) · US SPORT
-// 12 · SE ASIA 2 (Myanmar, Philippines vessel) · E. EUROPE 2
-// (Zelenskyy deal, Ukraine media decree) · OCEANIA 2 (NZ Luxon,
-// Bronson Reed) · US 2 (Uber driver, OpenAI v Apple) · SOUTH ASIA 1
-// (Afghanistan blast) · AMERICAS 1 (Ecuador) · WORLD SPORT 1 (India–NZ
-// Test). Labels are shortened so the strip fits 1000px at sansbold 11:
-// "MIDDLE EAST" -> "MID EAST", "WESTERN EUROPE" -> "W. EUROPE",
-// "SOUTHEAST ASIA" -> "SE ASIA", "EASTERN EUROPE" -> "E. EUROPE".
-// Each chip is filled with its region's colour; the text is white.
-const REGION_CHIPS: { name: string; count: number }[] = [
-  { name: "EAST ASIA", count: 5 },
-  { name: "MID EAST", count: 7 },
-  { name: "W. EUROPE", count: 5 },
-  { name: "US SPORT", count: 12 },
-  { name: "SE ASIA", count: 2 },
-  { name: "E. EUROPE", count: 2 },
-  { name: "OCEANIA", count: 2 },
-  { name: "US", count: 2 },
-  { name: "SOUTH ASIA", count: 1 },
-  { name: "AMERICAS", count: 1 },
-  { name: "WORLD SPORT", count: 1 },
+const CHIPS: [string, number, RGB][] = [
+  ["WORLD", 1, NAVY], ["EUROPE", 4, [31, 95, 168]], ["ASIA-PACIFIC", 4, [14, 122, 95]],
+  ["MIDDLE EAST", 6, RED], ["AMERICAS", 2, [122, 74, 158]], ["AFRICA", 1, [199, 127, 26]],
+  ["BUSINESS", 1, [68, 68, 68]], ["SPORT", 6, [15, 122, 61]], ["SCIENCE/TECH", 4, [91, 106, 191]],
+  ["WEATHER", 1, [42, 157, 143]],
 ];
 
-const REGION_COLOURS: Record<string, RGB> = {
-  "EAST ASIA": [29, 53, 87],
-  "MID EAST": [150, 60, 40],
-  "W. EUROPE": [40, 90, 120],
-  "US SPORT": [160, 110, 15],
-  "SE ASIA": [30, 107, 90],
-  "E. EUROPE": [96, 60, 140],
-  "OCEANIA": [200, 90, 40],
-  "US": [29, 78, 137],
-  "SOUTH ASIA": [46, 125, 50],
-  "AMERICAS": [120, 40, 80],
-  "WORLD SPORT": [20, 20, 25],
-};
-
-// The UTC timeline: all seven times verified (see research-29nov.md).
-// "~" stays on the two approximate times (~01:30 Ohio State final
-// whistle, ~05:10 Luxon talks); the other five are logged times.
-const TIMELINE = "00:18 INDIA 206/8 · ~01:30 OHIO ST 45–0 · 03:03 ZELENSKYY · 03:58 UBER DRIVER · ~05:10 LUXON · 05:18 PHILIPPINES · 08:00 SPAIN POLLS";
-
-// ---------- scenes ----------
-// Each scene paints its art into (x, y, w, h); the layout code adds the
-// place bar and the number disc on top. Labels inside a scene use the
-// real font, with the baseline at top + size.
-function paintSpain(x: number, y: number, w: number, h: number): void {
-  const f = frame(x, y, w, h);
-  // pale morning sky above the polling-station floor
-  fillRect(x, y, w, Math.round(h * 0.62), [214, 224, 236]);
-  fillRect(x, y + Math.round(h * 0.62), w, h - Math.round(h * 0.62), [196, 182, 152]);
-  // Spanish flag on a pole, left: red-yellow-red
-  drawLine(f.fx(0.10), f.fy(0.08), f.fx(0.10), f.fy(0.46), SOOT);
-  fillRect(f.fx(0.10), f.fy(0.08), f.fw(0.20), f.fh(0.05), [200, 30, 30]);
-  fillRect(f.fx(0.10), f.fy(0.13), f.fw(0.20), f.fh(0.10), [255, 200, 40]);
-  fillRect(f.fx(0.10), f.fy(0.23), f.fw(0.20), f.fh(0.05), [200, 30, 30]);
-  // voting booth curtain, centre
-  fillRect(f.fx(0.36), f.fy(0.12), f.fw(0.22), f.fh(0.62), JADE);
-  fillRect(f.fx(0.36), f.fy(0.12), f.fw(0.22), f.fh(0.07), [20, 80, 66]);
-  // voter silhouette: head, body and an arm reaching for the box
-  fillDisc(f.fx(0.66), f.fy(0.30), 5, DEEP);
-  drawLine(f.fx(0.66), f.fy(0.36), f.fx(0.66), f.fy(0.62), DEEP);
-  drawLine(f.fx(0.66), f.fy(0.44), f.fx(0.78), f.fy(0.52), DEEP);
-  drawLine(f.fx(0.66), f.fy(0.62), f.fx(0.60), f.fy(0.80), DEEP);
-  drawLine(f.fx(0.66), f.fy(0.62), f.fx(0.72), f.fy(0.80), DEEP);
-  // ballot box, right
-  fillRect(f.fx(0.80), f.fy(0.52), f.fw(0.16), f.fh(0.30), DEEP);
-  fillRect(f.fx(0.82), f.fy(0.48), f.fw(0.12), f.fh(0.04), SNOW);
-  // ballot paper sliding into the slot
-  fillRect(f.fx(0.84), f.fy(0.36), f.fw(0.08), f.fh(0.14), SNOW);
-  fillRect(f.fx(0.855), f.fy(0.38), f.fw(0.05), f.fh(0.02), SIGNAL);
-  // green check on the box front
-  drawLine(f.fx(0.83), f.fy(0.66), f.fx(0.86), f.fy(0.72), [46, 204, 113]);
-  drawLine(f.fx(0.86), f.fy(0.72), f.fx(0.93), f.fy(0.58), [46, 204, 113]);
-  drawText(f.fx(0.42), f.fy(0.84) + 12, "350 SEATS", "sansbold", 10, DEEP);
-}
-
-function paintTaiwan(x: number, y: number, w: number, h: number): void {
-  const f = frame(x, y, w, h);
-  fillRect(x, y, w, h, [238, 232, 214]);
-  // Taipei skyline along the bottom, behind the voting scene
-  const sky = [0.42, 0.55, 0.48, 0.62, 0.50, 0.58, 0.44, 0.60];
-  for (let i = 0; i < 8; i++) {
-    const bw = w / 8;
-    fillRect(Math.round(x + i * bw + 1), Math.round(y + h * (1 - sky[i] * 0.28)), Math.round(bw - 2), Math.round(h * sky[i] * 0.28), [205, 210, 215]);
-  }
-  // voting booth curtain, left
-  fillRect(f.fx(0.04), f.fy(0.10), f.fw(0.22), f.fh(0.70), JADE);
-  fillRect(f.fx(0.04), f.fy(0.10), f.fw(0.22), f.fh(0.08), [20, 80, 66]);
-  // voter silhouette: head, body and an arm reaching for the box
-  fillDisc(f.fx(0.36), f.fy(0.30), 5, DEEP);
-  drawLine(f.fx(0.36), f.fy(0.36), f.fx(0.36), f.fy(0.62), DEEP);
-  drawLine(f.fx(0.36), f.fy(0.44), f.fx(0.48), f.fy(0.52), DEEP);
-  drawLine(f.fx(0.36), f.fy(0.62), f.fx(0.30), f.fy(0.80), DEEP);
-  drawLine(f.fx(0.36), f.fy(0.62), f.fx(0.42), f.fy(0.80), DEEP);
-  // ballot box, centre
-  fillRect(f.fx(0.50), f.fy(0.52), f.fw(0.26), f.fh(0.30), DEEP);
-  fillRect(f.fx(0.52), f.fy(0.48), f.fw(0.22), f.fh(0.04), SNOW);
-  // ballot paper sliding into the slot
-  fillRect(f.fx(0.56), f.fy(0.36), f.fw(0.10), f.fh(0.14), SNOW);
-  fillRect(f.fx(0.58), f.fy(0.38), f.fw(0.06), f.fh(0.02), SIGNAL);
-  // big green check on the box front
-  drawLine(f.fx(0.55), f.fy(0.66), f.fx(0.60), f.fy(0.72), [46, 204, 113]);
-  drawLine(f.fx(0.60), f.fy(0.72), f.fx(0.72), f.fy(0.58), [46, 204, 113]);
-  drawLine(f.fx(0.55), f.fy(0.67), f.fx(0.60), f.fy(0.73), [46, 204, 113]);
-  drawLine(f.fx(0.60), f.fy(0.73), f.fx(0.72), f.fy(0.59), [46, 204, 113]);
-  // referendum paper, right: YES in green, NO below (narrowed for the tower)
-  fillRect(f.fx(0.78), f.fy(0.14), f.fw(0.12), f.fh(0.34), SNOW);
-  fillRect(f.fx(0.78), f.fy(0.14), f.fw(0.12), f.fh(0.03), DEEP);
-  drawText(f.fx(0.80), f.fy(0.20) + 13, "YES", "sansbold", 13, [46, 125, 50]);
-  drawText(f.fx(0.80), f.fy(0.32) + 13, "NO", "sansbold", 13, ASH);
-  drawText(f.fx(0.60), f.fy(0.06) + 18, "7.43m", "serif", 18, [46, 125, 50]);
-  // Taipei 101, far right: stepped tower and spire
-  for (let i = 0; i < 5; i++) {
-    const tw = 0.02 + i * 0.006;
-    fillRect(f.fx(0.94 - tw / 2), f.fy(0.18 + i * 0.14), f.fw(tw), f.fh(0.14), [90, 100, 115]);
-  }
-  drawLine(f.fx(0.94), f.fy(0.18), f.fx(0.94), f.fy(0.06), [90, 100, 115]);
-  fillRect(f.fx(0.91), f.fy(0.88), f.fw(0.06), f.fh(0.12), [90, 100, 115]);
-}
-
-function paintWellington(x: number, y: number, w: number, h: number): void {
-  const f = frame(x, y, w, h);
-  fillRect(x, y, w, h, [204, 222, 236]);
-  // lawn
-  fillRect(x, y + Math.round(h * 0.78), w, h - Math.round(h * 0.78), [90, 150, 90]);
-  // parliament: stone facade, columns, pediment
-  fillRect(f.fx(0.16), f.fy(0.30), f.fw(0.68), f.fh(0.48), [232, 226, 208]);
-  fillTri(f.fx(0.12), f.fy(0.30), f.fx(0.50), f.fy(0.10), f.fx(0.88), f.fy(0.30), [210, 202, 180]);
-  for (let i = 0; i < 6; i++) {
-    fillRect(f.fx(0.20 + i * 0.105), f.fy(0.34), f.fw(0.05), f.fh(0.40), SNOW);
-  }
-  fillRect(f.fx(0.16), f.fy(0.74), f.fw(0.68), f.fh(0.04), [180, 170, 150]);
-  // steps
-  fillRect(f.fx(0.30), f.fy(0.80), f.fw(0.40), f.fh(0.04), [160, 150, 130]);
-  fillRect(f.fx(0.24), f.fy(0.84), f.fw(0.52), f.fh(0.04), [140, 130, 112]);
-  // flag on the roof: red field, white cross of stars
-  drawLine(f.fx(0.50), f.fy(0.10), f.fx(0.50), f.fy(0.02), SOOT);
-  fillRect(f.fx(0.50), f.fy(0.02), f.fw(0.12), f.fh(0.07), SIGNAL);
-  fillDisc(f.fx(0.53), f.fy(0.045), 1, SNOW);
-  fillDisc(f.fx(0.58), f.fy(0.06), 1, SNOW);
-  // two leaders talking on the steps
-  fillDisc(f.fx(0.40), f.fy(0.70), 3, DEEP);
-  drawLine(f.fx(0.40), f.fy(0.73), f.fx(0.40), f.fy(0.86), DEEP);
-  fillDisc(f.fx(0.58), f.fy(0.70), 3, [90, 90, 95]);
-  drawLine(f.fx(0.58), f.fy(0.73), f.fx(0.58), f.fy(0.86), [90, 90, 95]);
-  drawLine(f.fx(0.40), f.fy(0.76), f.fx(0.49), f.fy(0.78), DEEP);
-  drawText(f.fx(0.62), f.fy(0.06) + 14, "40–13–12", "serif", 14, DEEP);
-}
-
-function paintWedding(x: number, y: number, w: number, h: number): void {
-  const f = frame(x, y, w, h);
-  // dusk sky above the ground
-  fillRect(x, y, w, Math.round(h * 0.62), [238, 198, 168]);
-  fillRect(x, y + Math.round(h * 0.62), w, h - Math.round(h * 0.62), [180, 140, 100]);
-  // pavilion canopy: white peaked roof on poles
-  fillTri(f.fx(0.10), f.fy(0.42), f.fx(0.50), f.fy(0.14), f.fx(0.90), f.fy(0.42), [250, 245, 235]);
-  drawLine(f.fx(0.16), f.fy(0.42), f.fx(0.16), f.fy(0.78), SOOT);
-  drawLine(f.fx(0.84), f.fy(0.42), f.fx(0.84), f.fy(0.78), SOOT);
-  drawLine(f.fx(0.50), f.fy(0.42), f.fx(0.50), f.fy(0.78), SOOT);
-  // drapes: pink panels hanging from the canopy edge
-  fillRect(f.fx(0.22), f.fy(0.42), f.fw(0.10), f.fh(0.22), [232, 150, 170]);
-  fillRect(f.fx(0.68), f.fy(0.42), f.fw(0.10), f.fh(0.22), [232, 150, 170]);
-  // blast burst tearing the canopy's right side, plus smoke
-  const bx = f.fx(0.72);
-  const by = f.fy(0.30);
-  for (let k = 0; k < 8; k++) {
-    const a = (k * Math.PI) / 4;
-    drawLine(bx, by, Math.round(bx + 12 * Math.cos(a)), Math.round(by + 12 * Math.sin(a)), [230, 120, 30]);
-  }
-  fillDisc(bx, by, 3, [230, 120, 30]);
-  fillDisc(f.fx(0.66), f.fy(0.16), 5, [150, 148, 142]);
-  fillDisc(f.fx(0.80), f.fy(0.12), 6, [170, 168, 162]);
-  // toppled chairs on the ground
-  fillRect(f.fx(0.24), f.fy(0.80), f.fw(0.08), f.fh(0.04), [120, 100, 80]);
-  fillRect(f.fx(0.40), f.fy(0.84), f.fw(0.08), f.fh(0.04), [120, 100, 80]);
-  fillRect(f.fx(0.60), f.fy(0.80), f.fw(0.08), f.fh(0.04), [120, 100, 80]);
-  // low table with dishes, left, plus two more chairs
-  fillRect(f.fx(0.06), f.fy(0.72), f.fw(0.14), f.fh(0.04), [140, 110, 80]);
-  drawLine(f.fx(0.08), f.fy(0.76), f.fx(0.08), f.fy(0.88), [140, 110, 80]);
-  drawLine(f.fx(0.18), f.fy(0.76), f.fx(0.18), f.fy(0.88), [140, 110, 80]);
-  fillDisc(f.fx(0.10), f.fy(0.70), 2, SNOW);
-  fillDisc(f.fx(0.15), f.fy(0.70), 2, [200, 80, 80]);
-  fillRect(f.fx(0.72), f.fy(0.86), f.fw(0.08), f.fh(0.04), [120, 100, 80]);
-  fillRect(f.fx(0.86), f.fy(0.82), f.fw(0.08), f.fh(0.04), [120, 100, 80]);
-  // string lights still hanging, left side
-  drawLine(f.fx(0.10), f.fy(0.46), f.fx(0.50), f.fy(0.52), OCHRE);
-  for (let i = 0; i < 5; i++) {
-    fillDisc(f.fx(0.16 + i * 0.08), f.fy(0.475 + (i % 2) * 0.01), 1, OCHRE);
-  }
-  // second string of lights, right side
-  drawLine(f.fx(0.56), f.fy(0.50), f.fx(0.92), f.fy(0.46), OCHRE);
-  for (let i = 0; i < 4; i++) {
-    fillDisc(f.fx(0.62 + i * 0.08), f.fy(0.49 - (i % 2) * 0.01), 1, OCHRE);
-  }
-}
-
-function paintHormuz(x: number, y: number, w: number, h: number): void {
-  const f = frame(x, y, w, h);
-  // dusk sky above the Strait waters
-  fillRect(x, y, w, Math.round(h * 0.40), [232, 190, 150]);
-  fillRect(x, y + Math.round(h * 0.40), w, h - Math.round(h * 0.40), [46, 110, 142]);
-  // waves
-  drawLine(f.fx(0.04), f.fy(0.52), f.fx(0.30), f.fy(0.48), SNOW);
-  drawLine(f.fx(0.55), f.fy(0.58), f.fx(0.86), f.fy(0.54), SNOW);
-  drawLine(f.fx(0.10), f.fy(0.80), f.fx(0.40), f.fy(0.76), SNOW);
-  // tanker, centre: dark hull, red deck, bridge tower
-  fillRect(f.fx(0.18), f.fy(0.56), f.fw(0.52), f.fh(0.12), [40, 40, 46]);
-  fillRect(f.fx(0.18), f.fy(0.52), f.fw(0.52), f.fh(0.04), [179, 39, 30]);
-  fillRect(f.fx(0.58), f.fy(0.34), f.fw(0.12), f.fh(0.18), [220, 220, 225]);
-  fillRect(f.fx(0.60), f.fy(0.37), f.fw(0.08), f.fh(0.05), [29, 53, 87]);
-  drawLine(f.fx(0.64), f.fy(0.34), f.fx(0.64), f.fy(0.24), SOOT);
-  // fire and smoke at the bow
-  const bx = f.fx(0.22);
-  const by = f.fy(0.50);
-  for (let k = 0; k < 8; k++) {
-    const a = (k * Math.PI) / 4;
-    drawLine(bx, by, Math.round(bx + 12 * Math.cos(a)), Math.round(by + 12 * Math.sin(a)), [230, 120, 30]);
-  }
-  fillDisc(bx, by, 3, [255, 180, 60]);
-  fillDisc(f.fx(0.18), f.fy(0.34), 6, [150, 148, 142]);
-  fillDisc(f.fx(0.26), f.fy(0.26), 8, [170, 168, 162]);
-  fillDisc(f.fx(0.34), f.fy(0.30), 5, [150, 148, 142]);
-  // naval mine, right: spiked sphere half-submerged
-  fillDisc(f.fx(0.84), f.fy(0.66), 6, [30, 30, 34]);
-  for (let k = 0; k < 6; k++) {
-    const a = (k * Math.PI) / 3;
-    drawLine(f.fx(0.84), f.fy(0.66), Math.round(f.fx(0.84) + 10 * Math.cos(a)), Math.round(f.fy(0.66) + 10 * Math.sin(a)), [30, 30, 34]);
-  }
-  // second tanker turning back, far right, small
-  fillRect(f.fx(0.78), f.fy(0.78), f.fw(0.16), f.fh(0.06), [90, 90, 95]);
-  fillRect(f.fx(0.82), f.fy(0.72), f.fw(0.06), f.fh(0.06), [120, 120, 125]);
-  // sun low on the horizon
-  fillDisc(f.fx(0.50), f.fy(0.16), 6, [230, 120, 30]);
-}
-
-function paintCricket(x: number, y: number, w: number, h: number): void {
-  const f = frame(x, y, w, h);
-  // pale sky above the green outfield
-  fillRect(x, y, w, Math.round(h * 0.30), [206, 224, 236]);
-  fillRect(x, y + Math.round(h * 0.30), w, h - Math.round(h * 0.30), [90, 150, 90]);
-  // pitch: pale strip across the middle
-  fillRect(f.fx(0.10), f.fy(0.44), f.fw(0.80), f.fh(0.16), [210, 190, 150]);
-  // stumps, left end: three stumps and bails
-  for (let i = 0; i < 3; i++) {
-    drawLine(f.fx(0.16 + i * 0.03), f.fy(0.44), f.fx(0.16 + i * 0.03), f.fy(0.56), OCHRE);
-  }
-  drawLine(f.fx(0.16), f.fy(0.44), f.fx(0.22), f.fy(0.44), OCHRE);
-  // stumps, right end
-  for (let i = 0; i < 3; i++) {
-    drawLine(f.fx(0.78 + i * 0.03), f.fy(0.44), f.fx(0.78 + i * 0.03), f.fy(0.56), OCHRE);
-  }
-  drawLine(f.fx(0.78), f.fy(0.44), f.fx(0.84), f.fy(0.44), OCHRE);
-  // batsman, centre: head, body and bat raised
-  fillDisc(f.fx(0.50), f.fy(0.30), 3, DEEP);
-  drawLine(f.fx(0.50), f.fy(0.33), f.fx(0.50), f.fy(0.52), DEEP);
-  drawLine(f.fx(0.50), f.fy(0.52), f.fx(0.44), f.fy(0.60), DEEP);
-  drawLine(f.fx(0.50), f.fy(0.52), f.fx(0.56), f.fy(0.60), DEEP);
-  drawLine(f.fx(0.50), f.fy(0.38), f.fx(0.60), f.fy(0.28), DEEP);
-  fillRect(f.fx(0.60), f.fy(0.22), f.fw(0.03), f.fh(0.10), [200, 180, 140]);
-  // red ball in flight, right
-  fillDisc(f.fx(0.70), f.fy(0.24), 3, SIGNAL);
-  drawLine(f.fx(0.68), f.fy(0.24), f.fx(0.64), f.fy(0.24), [255, 150, 150]);
-  // fielder, far right
-  fillDisc(f.fx(0.90), f.fy(0.44), 3, [90, 90, 95]);
-  drawLine(f.fx(0.90), f.fy(0.47), f.fx(0.90), f.fy(0.60), [90, 90, 95]);
-  // boundary rope, bottom
-  drawLine(f.fx(0.04), f.fy(0.86), f.fx(0.96), f.fy(0.86), SNOW);
-  for (let i = 0; i < 8; i++) {
-    fillDisc(f.fx(0.08 + i * 0.11), f.fy(0.86), 1, SNOW);
-  }
-}
-
-function paintVessel(x: number, y: number, w: number, h: number): void {
-  const f = frame(x, y, w, h);
-  // pale sky above the South China Sea
-  fillRect(x, y, w, Math.round(h * 0.42), [198, 220, 232]);
-  fillRect(x, y + Math.round(h * 0.42), w, h - Math.round(h * 0.42), [46, 110, 142]);
-  // waves
-  drawLine(f.fx(0.04), f.fy(0.56), f.fx(0.30), f.fy(0.52), SNOW);
-  drawLine(f.fx(0.55), f.fy(0.62), f.fx(0.86), f.fy(0.58), SNOW);
-  drawLine(f.fx(0.10), f.fy(0.80), f.fx(0.40), f.fy(0.76), SNOW);
-  // research vessel, centre: white hull, blue stripe, mast and dish
-  fillRect(f.fx(0.22), f.fy(0.56), f.fw(0.44), f.fh(0.12), SNOW);
-  fillRect(f.fx(0.22), f.fy(0.64), f.fw(0.44), f.fh(0.04), [29, 78, 137]);
-  fillRect(f.fx(0.32), f.fy(0.42), f.fw(0.14), f.fh(0.14), SNOW);
-  fillRect(f.fx(0.34), f.fy(0.45), f.fw(0.10), f.fh(0.05), [29, 53, 87]);
-  drawLine(f.fx(0.52), f.fy(0.42), f.fx(0.52), f.fy(0.30), SOOT);
-  fillDisc(f.fx(0.52), f.fy(0.28), 3, [200, 200, 195]);
-  // coast guard aircraft overhead, top right
-  fillRect(f.fx(0.66), f.fy(0.14), f.fw(0.20), f.fh(0.06), [200, 200, 195]);
-  fillTri(f.fx(0.86), f.fy(0.14), f.fx(0.92), f.fy(0.17), f.fx(0.86), f.fy(0.20), [200, 200, 195]);
-  drawLine(f.fx(0.74), f.fy(0.14), f.fx(0.72), f.fy(0.06), [90, 90, 95]);
-  drawLine(f.fx(0.78), f.fy(0.20), f.fx(0.76), f.fy(0.26), [90, 90, 95]);
-  // small patrol boat alongside, left
-  fillRect(f.fx(0.04), f.fy(0.72), f.fw(0.14), f.fh(0.06), [240, 240, 235]);
-  fillRect(f.fx(0.08), f.fy(0.66), f.fw(0.06), f.fh(0.06), [240, 240, 235]);
-  drawText(f.fx(0.06), f.fy(0.06) + 12, "EEZ", "sansbold", 12, DEEP);
-}
-
-function paintKnesset(x: number, y: number, w: number, h: number): void {
-  const f = frame(x, y, w, h);
-  fillRect(x, y, w, h, [236, 230, 214]);
-  // Knesset: stone facade, columns, low dome
-  fillRect(f.fx(0.10), f.fy(0.34), f.fw(0.80), f.fh(0.44), [212, 202, 182]);
-  for (let i = 0; i < 6; i++) {
-    fillRect(f.fx(0.15 + i * 0.125), f.fy(0.38), f.fw(0.05), f.fh(0.36), [240, 234, 220]);
-  }
-  fillRect(f.fx(0.10), f.fy(0.30), f.fw(0.80), f.fh(0.04), [190, 180, 160]);
-  fillEllipse(f.fx(0.50), f.fy(0.30), f.fw(0.16), f.fh(0.10), [190, 180, 160]);
-  // steps and plaza
-  fillRect(x, y + Math.round(h * 0.78), w, h - Math.round(h * 0.78), [170, 160, 140]);
-  // two leaders facing each other on the plaza
-  fillDisc(f.fx(0.34), f.fy(0.62), 4, DEEP);
-  drawLine(f.fx(0.34), f.fy(0.67), f.fx(0.34), f.fy(0.86), DEEP);
-  drawLine(f.fx(0.34), f.fy(0.72), f.fx(0.44), f.fy(0.76), DEEP);
-  fillDisc(f.fx(0.58), f.fy(0.62), 4, [90, 90, 95]);
-  drawLine(f.fx(0.58), f.fy(0.67), f.fx(0.58), f.fy(0.86), [90, 90, 95]);
-  drawLine(f.fx(0.58), f.fy(0.72), f.fx(0.48), f.fy(0.76), [90, 90, 95]);
-  // handshake between them
-  fillDisc(f.fx(0.46), f.fy(0.76), 2, [120, 100, 80]);
-  drawText(f.fx(0.68), f.fy(0.06) + 14, "53–48", "serif", 14, DEEP);
-}
-
-function paintEcuador(x: number, y: number, w: number, h: number): void {
-  const f = frame(x, y, w, h);
-  // pale Andean sky above the valley floor
-  fillRect(x, y, w, Math.round(h * 0.60), [206, 224, 236]);
-  fillRect(x, y + Math.round(h * 0.60), w, h - Math.round(h * 0.60), [150, 170, 120]);
-  // Andes: three peaks, snow caps
-  fillTri(f.fx(0.02), f.fy(0.60), f.fx(0.24), f.fy(0.10), f.fx(0.46), f.fy(0.60), [90, 110, 130]);
-  fillTri(f.fx(0.20), f.fy(0.26), f.fx(0.24), f.fy(0.10), f.fx(0.28), f.fy(0.26), SNOW);
-  fillTri(f.fx(0.38), f.fy(0.60), f.fx(0.58), f.fy(0.04), f.fx(0.78), f.fy(0.60), [110, 130, 150]);
-  fillTri(f.fx(0.54), f.fy(0.20), f.fx(0.58), f.fy(0.04), f.fx(0.62), f.fy(0.20), SNOW);
-  fillTri(f.fx(0.70), f.fy(0.60), f.fx(0.86), f.fy(0.18), f.fx(0.98), f.fy(0.60), [90, 110, 130]);
-  fillTri(f.fx(0.83), f.fy(0.32), f.fx(0.86), f.fy(0.18), f.fx(0.89), f.fy(0.32), SNOW);
-  // polling table, centre: cloth, ballot box and papers
-  fillRect(f.fx(0.34), f.fy(0.62), f.fw(0.32), f.fh(0.06), [240, 235, 220]);
-  drawLine(f.fx(0.36), f.fy(0.68), f.fx(0.36), f.fy(0.86), [120, 110, 90]);
-  drawLine(f.fx(0.64), f.fy(0.68), f.fx(0.64), f.fy(0.86), [120, 110, 90]);
-  fillRect(f.fx(0.42), f.fy(0.44), f.fw(0.16), f.fh(0.18), DEEP);
-  fillRect(f.fx(0.44), f.fy(0.41), f.fw(0.12), f.fh(0.03), SNOW);
-  fillRect(f.fx(0.46), f.fy(0.32), f.fw(0.08), f.fh(0.10), SNOW);
-  fillRect(f.fx(0.475), f.fy(0.34), f.fw(0.05), f.fh(0.02), SIGNAL);
-  // voter queue: three heads and bodies, left
-  for (let i = 0; i < 3; i++) {
-    const qx = 0.10 + i * 0.08;
-    fillDisc(f.fx(qx), f.fy(0.68), 3, [60, 60, 66]);
-    drawLine(f.fx(qx), f.fy(0.71), f.fx(qx), f.fy(0.88), [60, 60, 66]);
-  }
-  // Ecuador flag colours on the table edge: yellow-blue-red
-  fillRect(f.fx(0.34), f.fy(0.62), f.fw(0.32), f.fh(0.015), [255, 200, 40]);
-  fillRect(f.fx(0.34), f.fy(0.635), f.fw(0.32), f.fh(0.015), [29, 78, 137]);
-  fillRect(f.fx(0.34), f.fy(0.65), f.fw(0.32), f.fh(0.015), [200, 30, 30]);
-}
-
-function paintKyiv(x: number, y: number, w: number, h: number): void {
-  const f = frame(x, y, w, h);
-  // pale sky above the hall floor
-  fillRect(x, y, w, Math.round(h * 0.66), [216, 224, 238]);
-  fillRect(x, y + Math.round(h * 0.66), w, h - Math.round(h * 0.66), [170, 160, 140]);
-  // Ukrainian flag, left: blue over yellow
-  drawLine(f.fx(0.12), f.fy(0.10), f.fx(0.12), f.fy(0.56), SOOT);
-  fillRect(f.fx(0.12), f.fy(0.10), f.fw(0.22), f.fh(0.09), [29, 78, 137]);
-  fillRect(f.fx(0.12), f.fy(0.19), f.fw(0.22), f.fh(0.09), [255, 200, 40]);
-  // podium, centre: dark wood, mic on a stand
-  fillRect(f.fx(0.44), f.fy(0.44), f.fw(0.20), f.fh(0.34), [90, 60, 40]);
-  fillRect(f.fx(0.42), f.fy(0.40), f.fw(0.24), f.fh(0.04), [70, 45, 30]);
-  drawLine(f.fx(0.54), f.fy(0.40), f.fx(0.54), f.fy(0.28), SOOT);
-  fillDisc(f.fx(0.54), f.fy(0.26), 2, [60, 60, 66]);
-  // speaker behind the podium: head and shoulders
-  fillDisc(f.fx(0.54), f.fy(0.20), 4, DEEP);
-  drawLine(f.fx(0.54), f.fy(0.24), f.fx(0.54), f.fy(0.40), DEEP);
-  drawLine(f.fx(0.54), f.fy(0.30), f.fx(0.44), f.fy(0.38), DEEP);
-  drawLine(f.fx(0.54), f.fy(0.30), f.fx(0.64), f.fy(0.38), DEEP);
-  // document on the podium with a red cross over it: the deal refused
-  fillRect(f.fx(0.70), f.fy(0.52), f.fw(0.20), f.fh(0.24), SNOW);
-  fillRect(f.fx(0.72), f.fy(0.56), f.fw(0.16), f.fh(0.02), [150, 150, 145]);
-  fillRect(f.fx(0.72), f.fy(0.61), f.fw(0.16), f.fh(0.02), [150, 150, 145]);
-  fillRect(f.fx(0.72), f.fy(0.66), f.fw(0.10), f.fh(0.02), [150, 150, 145]);
-  drawLine(f.fx(0.72), f.fy(0.54), f.fx(0.88), f.fy(0.74), SIGNAL);
-  drawLine(f.fx(0.88), f.fy(0.54), f.fx(0.72), f.fy(0.74), SIGNAL);
-  // second flag, small, right
-  drawLine(f.fx(0.90), f.fy(0.30), f.fx(0.90), f.fy(0.56), SOOT);
-  fillRect(f.fx(0.90), f.fy(0.30), f.fw(0.08), f.fh(0.05), [29, 78, 137]);
-  fillRect(f.fx(0.90), f.fy(0.35), f.fw(0.08), f.fh(0.05), [255, 200, 40]);
-}
-
-function paintGaza(x: number, y: number, w: number, h: number): void {
-  const f = frame(x, y, w, h);
-  // dusk sky above the dusty ground. Respectful: mourners and a draped
-  // coffin, no gore, no bodies.
-  fillRect(x, y, w, Math.round(h * 0.55), [238, 200, 170]);
-  fillRect(x, y + Math.round(h * 0.55), w, h - Math.round(h * 0.55), [180, 150, 110]);
-  // clinic, left: white block, red cross, windows
-  fillRect(f.fx(0.04), f.fy(0.28), f.fw(0.26), f.fh(0.40), [240, 238, 230]);
-  fillRect(f.fx(0.13), f.fy(0.32), f.fw(0.08), f.fh(0.03), SIGNAL);
-  fillRect(f.fx(0.155), f.fy(0.295), f.fw(0.03), f.fh(0.08), SIGNAL);
-  fillRect(f.fx(0.08), f.fy(0.46), f.fw(0.06), f.fh(0.10), [29, 53, 87]);
-  fillRect(f.fx(0.20), f.fy(0.46), f.fw(0.06), f.fh(0.10), [29, 53, 87]);
-  // four mourners, centre-right
-  for (const qx of [0.44, 0.54, 0.64, 0.74] as const) {
-    fillDisc(f.fx(qx), f.fy(0.44), 3, [40, 40, 45]);
-    drawLine(f.fx(qx), f.fy(0.47), f.fx(qx), f.fy(0.60), [40, 40, 45]);
-    drawLine(f.fx(qx), f.fy(0.60), f.fx(qx - 0.02), f.fy(0.72), [40, 40, 45]);
-    drawLine(f.fx(qx), f.fy(0.60), f.fx(qx + 0.02), f.fy(0.72), [40, 40, 45]);
-  }
-  // draped coffin carried on their shoulders
-  fillRect(f.fx(0.42), f.fy(0.52), f.fw(0.34), f.fh(0.08), [60, 60, 66]);
-  fillRect(f.fx(0.42), f.fy(0.52), f.fw(0.34), f.fh(0.02), [90, 90, 95]);
-  // olive tree, right
-  drawLine(f.fx(0.88), f.fy(0.50), f.fx(0.88), f.fy(0.72), [90, 70, 50]);
-  fillDisc(f.fx(0.88), f.fy(0.42), 7, [90, 130, 70]);
-  fillDisc(f.fx(0.84), f.fy(0.46), 4, [110, 150, 85]);
-  fillDisc(f.fx(0.92), f.fy(0.46), 4, [110, 150, 85]);
-  // white flowers laid on the ground
-  for (const qx of [0.34, 0.38, 0.80, 0.84] as const) {
-    fillDisc(f.fx(qx), f.fy(0.80), 1, SNOW);
-  }
-}
-
-function paintFootball(x: number, y: number, w: number, h: number): void {
-  const f = frame(x, y, w, h);
-  // pale sky above the green field
-  fillRect(x, y, w, Math.round(h * 0.28), [206, 224, 236]);
-  fillRect(x, y + Math.round(h * 0.28), w, h - Math.round(h * 0.28), [60, 140, 70]);
-  // yard lines
-  for (let i = 0; i < 5; i++) {
-    drawLine(f.fx(0.04 + i * 0.22), f.fy(0.34), f.fx(0.04 + i * 0.22), f.fy(0.94), SNOW);
-  }
-  // goalposts, left and right
-  drawLine(f.fx(0.10), f.fy(0.10), f.fx(0.10), f.fy(0.42), OCHRE);
-  drawLine(f.fx(0.04), f.fy(0.10), f.fx(0.16), f.fy(0.10), OCHRE);
-  drawLine(f.fx(0.90), f.fy(0.10), f.fx(0.90), f.fy(0.42), OCHRE);
-  drawLine(f.fx(0.84), f.fy(0.10), f.fx(0.96), f.fy(0.10), OCHRE);
-  // scoreboard, top centre: 45–0
-  fillRect(f.fx(0.38), f.fy(0.06), f.fw(0.24), f.fh(0.22), SLATE);
-  drawText(f.fx(0.41), f.fy(0.10) + 13, "45–0", "sansbold", 13, SNOW);
-  // runner with the ball, centre: head, body and legs mid-stride
-  fillDisc(f.fx(0.50), f.fy(0.50), 3, [179, 39, 30]);
-  drawLine(f.fx(0.50), f.fy(0.53), f.fx(0.50), f.fy(0.70), [179, 39, 30]);
-  drawLine(f.fx(0.50), f.fy(0.70), f.fx(0.42), f.fy(0.82), [179, 39, 30]);
-  drawLine(f.fx(0.50), f.fy(0.70), f.fx(0.58), f.fy(0.78), [179, 39, 30]);
-  drawLine(f.fx(0.50), f.fy(0.58), f.fx(0.60), f.fy(0.62), [179, 39, 30]);
-  fillEllipse(f.fx(0.60), f.fy(0.62), 4, 2, [120, 80, 50]);
-  // tackler on the ground, right
-  fillDisc(f.fx(0.72), f.fy(0.76), 3, ROYAL);
-  drawLine(f.fx(0.72), f.fy(0.79), f.fx(0.80), f.fy(0.82), ROYAL);
-  drawLine(f.fx(0.72), f.fy(0.79), f.fx(0.64), f.fy(0.84), ROYAL);
-  // crowd dots along the top of the stands
-  for (let i = 0; i < 10; i++) {
-    fillDisc(f.fx(0.06 + i * 0.09), f.fy(0.32), 1, [240, 240, 235]);
-  }
-}
-
-function paintSwiss(x: number, y: number, w: number, h: number): void {
-  const f = frame(x, y, w, h);
-  // pale sky above the alpine meadow
-  fillRect(x, y, w, Math.round(h * 0.55), [206, 224, 236]);
-  fillRect(x, y + Math.round(h * 0.55), w, h - Math.round(h * 0.55), [120, 160, 110]);
-  // Alps: two peaks with snow caps
-  fillTri(f.fx(0.02), f.fy(0.55), f.fx(0.26), f.fy(0.06), f.fx(0.50), f.fy(0.55), [120, 130, 145]);
-  fillTri(f.fx(0.22), f.fy(0.22), f.fx(0.26), f.fy(0.06), f.fx(0.30), f.fy(0.22), SNOW);
-  fillTri(f.fx(0.48), f.fy(0.55), f.fx(0.70), f.fy(0.12), f.fx(0.92), f.fy(0.55), [100, 115, 130]);
-  fillTri(f.fx(0.66), f.fy(0.26), f.fx(0.70), f.fy(0.12), f.fx(0.74), f.fy(0.26), SNOW);
-  // Swiss flag on a pole, left: red square, white cross
-  drawLine(f.fx(0.10), f.fy(0.30), f.fx(0.10), f.fy(0.62), SOOT);
-  fillRect(f.fx(0.10), f.fy(0.30), f.fw(0.16), f.fh(0.16), SIGNAL);
-  fillRect(f.fx(0.155), f.fy(0.33), f.fw(0.05), f.fh(0.10), SNOW);
-  fillRect(f.fx(0.13), f.fy(0.355), f.fw(0.10), f.fh(0.05), SNOW);
-  // ballot box, centre-right
-  fillRect(f.fx(0.52), f.fy(0.56), f.fw(0.20), f.fh(0.24), DEEP);
-  fillRect(f.fx(0.54), f.fy(0.52), f.fw(0.16), f.fh(0.04), SNOW);
-  // ballot paper sliding into the slot
-  fillRect(f.fx(0.58), f.fy(0.40), f.fw(0.10), f.fh(0.14), SNOW);
-  fillRect(f.fx(0.60), f.fy(0.42), f.fw(0.06), f.fh(0.02), SIGNAL);
-  // green check on the box front
-  drawLine(f.fx(0.57), f.fy(0.68), f.fx(0.60), f.fy(0.74), [46, 204, 113]);
-  drawLine(f.fx(0.60), f.fy(0.74), f.fx(0.68), f.fy(0.62), [46, 204, 113]);
-  // voter silhouette, right
-  fillDisc(f.fx(0.84), f.fy(0.56), 3, [60, 60, 66]);
-  drawLine(f.fx(0.84), f.fy(0.59), f.fx(0.84), f.fy(0.78), [60, 60, 66]);
-  drawLine(f.fx(0.84), f.fy(0.78), f.fx(0.78), f.fy(0.88), [60, 60, 66]);
-  drawLine(f.fx(0.84), f.fy(0.78), f.fx(0.90), f.fy(0.88), [60, 60, 66]);
-}
-
-// The artwork registry, in story order: story 1 paints Spain, story 2
-// Hormuz, and so on through story 13 (Swiss). Lead and mid cells look
-// the painter up by story id.
-const ARTWORK: ((x: number, y: number, w: number, h: number) => void)[] = [
-  paintSpain,
-  paintHormuz,
-  paintTaiwan,
-  paintKyiv,
-  paintWedding,
-  paintVessel,
-  paintGaza,
-  paintKnesset,
-  paintEcuador,
-  paintCricket,
-  paintFootball,
-  paintWellington,
-  paintSwiss,
+const UTC_LINES = [
+  "03:03  ZELENSKYY REJECTS DEAL   ·   05:18  PHILIPPINES VESSEL   ·   08:00  SPAIN POLLS OPEN   ·   13:00  OPEC+ MEETS",
+  "15:47  CYGNUS LAUNCHES   ·   16:00  F1 QATAR GP   ·   ~20:00  SPAIN: PP WINS, SANCHEZ CONCEDES",
 ];
 
-// ---------- world map ----------
-// Pins in story order (1–13): Madrid, Strait of Hormuz, Taipei, Kyiv,
-// Yangon, Ilocos Norte, Gaza City, Herzliya, Quito, Christchurch,
-// Columbus (Ohio State), Wellington, Hopkins (Uber driver). x =
-// (lon+180)/360*330, y = (90-lat)/180*190; the map box is 280x100, so
-// the scale is 0.85 x / 0.53 y and r=5 discs need ~12px on screen.
-// Pins are nudged so the clusters read: Gaza west to [193,58] off
-// Herzliya [203,70], Ilocos Norte east to [288,86] off Taipei,
-// Wellington west to [312,126] off Christchurch, Columbus [89,53] off
-// Hopkins [79,48]. Closest pairs after nudging are ~11px — discs
-// touch, numbers stay readable. Bern (Swiss vote, story 13) is not
-// pinned: 13 pins only.
-const LANDMASSES: number[][][] = [
-  [[8, 30], [60, 18], [95, 28], [105, 45], [88, 70], [70, 95], [45, 80], [20, 55], [8, 40]],
-  [[95, 10], [112, 12], [115, 24], [100, 26]],
-  [[95, 105], [120, 100], [135, 120], [125, 155], [110, 175], [100, 150], [92, 125]],
-  [[155, 30], [175, 22], [190, 30], [185, 45], [170, 55], [158, 45]],
-  [[155, 60], [185, 58], [200, 75], [195, 105], [180, 135], [165, 120], [152, 90], [150, 70]],
-  [[195, 25], [250, 15], [310, 25], [325, 45], [300, 70], [270, 85], [240, 75], [210, 60], [195, 40]],
-  [[275, 130], [310, 128], [320, 145], [300, 160], [278, 152]],
-  [[255, 105], [272, 102], [275, 118], [258, 120]],
+const DATECHECK: string[] = [
+  "NOT 29 NOV: Palmeiras 1–0 Estudiantes (Sat 28) · Honduras bus crash (Sat 28)",
+  "Brazil storms, 8 dead (25–26 Nov) · Uganda Ebola trial (Fri 27) · S&P SA upgrade (Fri 27)",
+  "NOT YET: Ecuador results (no quick count) · Spain count provisional, 95.5%",
+  "NFL late games + NBA/NHL Sunday finals not yet final at 22:30 UTC cutoff",
+  "CORRECTED: Netanyahu–Eisenkot met at the Kirya, Tel Aviv — not Dan Accadia, Herzliya",
+  "Gaza Sunday toll is AP 8, not TRT 10 · Davis Cup: Italy won 2–1, not Spain",
+  "BORDERLINE: Mike Love died Sat evening US (~01:16 UTC Sun) · Hormuz Sat 19:30 UTC",
 ];
 
-const MAP_PINS: [number, number][] = [
-  [162, 52], [217, 67], [276, 69], [193, 42], [253, 77],
-  [288, 86], [193, 58], [203, 70], [93, 95], [323, 141],
-  [89, 53], [312, 126], [79, 48],
-];
-
-function paintMap(x: number, y: number, w: number, h: number): void {
-  fillRect(x, y, w, h, [191, 217, 232]);
-  for (const land of LANDMASSES) {
-    fillPoly(
-      land.map((p) => [
-        x + Math.round((p[0] / 330) * w),
-        y + Math.round((p[1] / 190) * h),
-      ]),
-      [143, 169, 143],
-    );
-  }
-  for (let i = 0; i < MAP_PINS.length; i++) {
-    const pinX = x + Math.round((MAP_PINS[i][0] / 330) * w);
-    const pinY = y + Math.round((MAP_PINS[i][1] / 190) * h);
-    fillDisc(pinX, pinY, 5, SIGNAL);
-    const label = String(i + 1);
-    drawTextCentred(pinX, pinY + 3, label, "sansbold", 9, SNOW);
+// ---- top bar, masthead, chips, UTC strip ----
+function drawTop(): void {
+  block(0, 0, W, 24, BLACK);
+  put(12, 17, "30 STORIES · 10 REGIONS · RESULTS EDITION", "sansbold", 12, WHITE);
+  putRight(1012, 17, "SUNDAY 29 NOVEMBER 2026 · ALL TIMES UTC", "sansbold", 12, WHITE);
+  block(12, 30, 1000, 3, RED);
+  putCentred(512, 104, "Sunday 29 November 2026", "masthead", 76, INK);
+  putCentred(512, 132, "Spain decides, OPEC+ freezes, Antonelli wins in Qatar — the complete day, results included", "serif", 16, INK);
+  block(12, 140, 1000, 2, INK);
+}
+function drawChips(): void {
+  let total = 0;
+  for (const [name, n] of CHIPS) total += measure(name + "  " + n, "sansbold", 11) + 16;
+  total += (CHIPS.length - 1) * 6;
+  let x = Math.round((W - total) / 2);
+  for (const [name, n, col] of CHIPS) {
+    const w = Math.round(measure(name + "  " + n, "sansbold", 11)) + 16;
+    block(x, 144, w, 24, col);
+    putCentred(x + w / 2, 160, name + "  " + n, "sansbold", 11, WHITE);
+    x += w + 6;
   }
 }
-
-// ---------- layout ----------
-const FLAG_COLOURS: Record<string, RGB> = {
-  OFFICIAL: ROYAL,
-  REPORTED: LEAF,
-  CLAIM: HONEY,
-  "ON RECORD": STONE,
-};
-
-function paintFlagSwatch(x: number, y: number, size: number, flag: string): void {
-  fillRect(x, y, size, size, FLAG_COLOURS[flag] ?? STONE);
+function drawUtc(): void {
+  block(12, 174, 1000, 38, BLACK);
+  putCentred(512, 190, UTC_LINES[0], "sansbold", 12, WHITE);
+  putCentred(512, 208, UTC_LINES[1], "sansbold", 12, WHITE);
 }
 
-function paintPlaceBar(x: number, y: number, w: number, h: number, city: string, pxSize: number): void {
-  fillRect(x, y, w, h, SLATE);
-  drawText(x + 5, y + h - 3, city, "sansbold", pxSize, SNOW);
-}
-
-function paintNumberDisc(cx: number, cy: number, r: number, n: number, pxSize: number): void {
-  fillDisc(cx, cy, r, SIGNAL);
-  drawTextCentred(cx, cy + Math.round(pxSize * 0.36), String(n), "sansbold", pxSize, SNOW);
-}
-
-function paintLeadCell(x: number, y: number, w: number, item: NewsItem): void {
-  const artH = 132;
-  fillRect(x, y, w, artH, SOOT);
-  // Black stat strip between the art and the place bar; the art is 106px tall.
-  ARTWORK[item.id - 1](x + 1, y + 1, w - 2, 106);
-  if (measureText(item.figure, "sansbold", 10) > w - 14) overflows++;
-  fillRect(x + 1, y + 107, w - 2, 14, COAL);
-  drawText(x + 6, y + 107 + 11, item.figure, "sansbold", 10, SNOW);
-  paintPlaceBar(x + 1, y + artH - 12, w - 2, 12, item.city, 10);
-  paintNumberDisc(x + 13, y + 13, 9, item.id, 11);
-  // tag line
-  drawText(x, y + artH + 16, item.tag, "sansbold", 11, SIGNAL);
-  // headline, two lines of serif bold 26
-  const titleLines = fontWrap(item.title, "serif", 26, w);
-  drawWrapped(x, y + artH + 42, titleLines, "serif", 26, SOOT, w, 30, 2);
-  // deck, up to three lines of sans 13
-  const deckLines = fontWrap(item.deck, "sans", 13, w);
-  drawWrapped(x, y + artH + 92, deckLines, "sans", 13, SOOT, w, 16, 3);
-  // takeaway line, up to two lines of sansbold 12 in red
-  if (item.takeaway) {
-    const takeLines = fontWrap(item.takeaway, "sansbold", 12, w);
-    drawWrapped(x, y + artH + 140, takeLines, "sansbold", 12, SIGNAL, w, 15, 2);
+// ---- heroes (3 columns, no drawn scenes — type-led) ----
+function drawHeroes(): void {
+  const cols = [12, 350, 688];
+  for (let i = 0; i < HEROES.length; i++) {
+    const h = HEROES[i], x = cols[i];
+    block(x, 220, 324, 6, h.band);
+    put(x, 246, h.place, "sansbold", 11, RED);
+    disc(x + 310, 240, 13, BLACK);
+    putCentred(x + 310, 246, String(h.n), "serif", 18, WHITE);
+    para(x, 276, 28, h.head, "serif", 25, 324, 2, INK);
+    para(x, 330, 18, h.body, "sans", 13, 324, 3, INK);
+    block(x, 378, 324, 22, BLACK);
+    putCentred(x + 162, 394, h.stat, "sansbold", 11, WHITE);
+    put(x, 414, h.src, "sans", 10, GREY);
+    if (i < 2) vline(cols[i] + 332, 220, 420, LIGHTGREY);
   }
-  // source
-  paintFlagSwatch(x, y + artH + 164, 9, item.flag);
-  drawText(x + 13, y + artH + 172, item.source + " · " + item.flag, "sans", 11, ASH);
 }
 
-function paintMidCell(x: number, y: number, w: number, item: NewsItem): void {
-  const artH = 72;
-  fillRect(x, y, w, artH, SOOT);
-  // Black stat strip between the art and the place bar; the art is 50px tall.
-  ARTWORK[item.id - 1](x + 1, y + 1, w - 2, 50);
-  if (measureText(item.figure, "sansbold", 9) > w - 12) overflows++;
-  fillRect(x + 1, y + 51, w - 2, 12, COAL);
-  drawText(x + 5, y + 51 + 10, item.figure, "sansbold", 9, SNOW);
-  paintPlaceBar(x + 1, y + artH - 10, w - 2, 10, item.city, 9);
-  paintNumberDisc(x + 11, y + 11, 8, item.id, 10);
-  // headline, two lines of serif bold 17
-  const titleLines = fontWrap(item.title, "serif", 17, w);
-  drawWrapped(x, y + artH + 18, titleLines, "serif", 17, SOOT, w, 20, 2);
-  // deck, up to two lines of sans 12
-  const deckLines = fontWrap(item.deck, "sans", 12, w);
-  drawWrapped(x, y + artH + 58, deckLines, "sans", 12, SOOT, w, 14, 2);
-  // source
-  paintFlagSwatch(x, y + artH + 84, 8, item.flag);
-  drawText(x + 12, y + artH + 91, item.source + " · " + item.flag, "sans", 10, ASH);
+// ---- numbers panel (6 figures, 6 distinct stories) ----
+function drawNumbers(): void {
+  block(12, 428, 1000, 56, BLACK);
+  const cw = 1000 / 6;
+  for (let i = 0; i < NUMBERS.length; i++) {
+    const cx = 12 + cw * i + cw / 2;
+    putCentred(cx, 462, NUMBERS[i][0], "serif", 24, WHITE);
+    putCentred(cx, 478, NUMBERS[i][1], "sans", 10, PALE);
+    if (i > 0) vline(Math.round(12 + cw * i), 436, 476, [90, 90, 90]);
+  }
 }
 
-function paintFiguresPanel(x: number, y: number, w: number, h: number): void {
-  fillRect(x, y, w, h, BAND);
-  drawText(x + 12, y + 24, "THE DAY IN NUMBERS", "sansbold", 13, SNOW);
-  drawLine(x + 12, y + 32, x + w - 12, y + 32, [90, 90, 100]);
-  for (let i = 0; i < KEY_FIGURES.length; i++) {
-    const rowY = y + 62 + i * 44;
-    drawText(x + 12, rowY, KEY_FIGURES[i].figure, "serif", 26, SNOW);
-    drawText(x + 12, rowY + 16, KEY_FIGURES[i].label, "sans", 11, MIST);
-    if (i > 0) {
-      drawLine(x + 12, rowY - 14, x + w - 12, rowY - 14, [60, 60, 70]);
+// ---- mids (5 columns x 2 rows; stat strip carries figure + source) ----
+function drawMids(): void {
+  const rows = [492, 598];
+  for (let r = 0; r < 2; r++) {
+    for (let c = 0; c < 5; c++) {
+      const m = MIDS[r * 5 + c];
+      const x = 12 + c * 200, y0 = rows[r];
+      put(x, y0 + 12, m.place, "sansbold", 10, RED);
+      para(x, y0 + 31, 20, m.head, "serif", 16, 192, 2, INK);
+      para(x, y0 + 67, 14, m.body, "sans", 12, 192, 2, INK);
+      block(x, y0 + 86, 192, 13, BLACK);
+      put(x + 4, y0 + 96, m.stat, "sansbold", 9, WHITE);
+      putRight(x + 188, y0 + 96, m.src, "sans", 8, PALE);
+      if (c < 4) vline(x + 196, y0 + 4, y0 + 99, LIGHTGREY);
     }
+    if (r === 0) hline(12, 1012, 594, LIGHTGREY);
   }
 }
 
-// ---------- page sections ----------
-// Each section paints one band of the page, in top-to-bottom order.
-// main() calls them in this order, then writes the PNG.
-
-function paintMasthead(): void {
-  // Top bar
-  fillRect(0, 0, PAGE_W, 20, BAND);
-  drawText(12, 15, "THE DAY'S NEWS, WORLDWIDE", "sansbold", 12, SNOW);
-  const topRight = "40 STORIES · 11 REGIONS · 16 FIELDS";
-  drawText(
-    PAGE_W - 12 - measureText(topRight, "sansbold", 12),
-    15,
-    topRight,
-    "sansbold",
-    12,
-    SNOW,
-  );
-  // Masthead: Liberation Serif Bold at 84 — "Sunday 29 November 2026"
-  // measures 957.5px at 84, which fits the 1000px column. The masthead
-  // is black, like the top entries on the board.
-  drawText(
-    (PAGE_W - measureText("Sunday 29 November 2026", "masthead", 84)) / 2,
-    104,
-    "Sunday 29 November 2026",
-    "masthead",
-    84,
-    SOOT,
-  );
-  // Subtitle: the three lead stories, one line.
-  drawTextCentred(
-    PAGE_W / 2,
-    132,
-    "Spain votes in snap poll · Iran navy claims tanker hit a mine · Taiwan count ends",
-    "serif",
-    17,
-    SIGNAL,
-  );
-  drawLine(12, 142, PAGE_W - 12, 142, SOOT);
-}
-
-function paintChips(): void {
-  // Region chips, centred. Filled with a colour per region, white text.
-  let chipsWidth = 0;
-  for (const chip of REGION_CHIPS) {
-    chipsWidth += measureText(chip.name + " " + chip.count, "sansbold", 11) + 12;
+// ---- simple world map (equirectangular, lon/lat blobs) + 13 pins ----
+const MAP_X = 12, MAP_W = 448, MAP_Y = 718, MAP_H = 54;
+const LON0 = -170, LON1 = 190, LAT0 = 75, LAT1 = -58;
+function mx(lon: number): number { return MAP_X + ((lon - LON0) / (LON1 - LON0)) * MAP_W; }
+function my(lat: number): number { return MAP_Y + ((LAT0 - lat) / (LAT0 - LAT1)) * MAP_H; }
+type LonLat = [number, number];
+const LANDMASSES: LonLat[][] = [
+  // North America
+  [[-168, 66], [-150, 70], [-135, 69], [-125, 71], [-115, 68], [-105, 69], [-95, 69], [-85, 66], [-78, 62], [-70, 58], [-60, 55], [-55, 52], [-60, 47], [-65, 44], [-70, 42], [-75, 38], [-76, 35], [-80, 32], [-81, 26], [-84, 30], [-87, 30], [-90, 21], [-92, 15], [-95, 16], [-97, 20], [-100, 23], [-105, 23], [-110, 24], [-114, 29], [-120, 34], [-124, 40], [-124, 48], [-130, 54], [-135, 58], [-145, 60], [-155, 58], [-162, 55], [-168, 60]],
+  // South America
+  [[-79, 9], [-72, 12], [-64, 10], [-58, 6], [-52, 4], [-48, 0], [-42, -3], [-38, -8], [-40, -15], [-42, -22], [-48, -27], [-52, -32], [-58, -35], [-62, -38], [-66, -40], [-68, -45], [-70, -50], [-73, -48], [-73, -40], [-72, -32], [-71, -25], [-70, -18], [-75, -15], [-79, -8], [-80, -3], [-80, 3]],
+  // Africa
+  [[-17, 15], [-16, 20], [-11, 27], [-6, 33], [-1, 35], [5, 37], [10, 37], [15, 32], [20, 32], [25, 31], [30, 31], [32, 30], [35, 28], [38, 22], [40, 15], [43, 12], [48, 11], [51, 11], [50, 5], [46, 0], [42, -5], [40, -12], [36, -18], [33, -25], [30, -30], [26, -33], [20, -35], [17, -32], [14, -28], [12, -22], [13, -15], [12, -8], [9, -2], [9, 4], [6, 4], [0, 6], [-7, 4], [-12, 7], [-16, 10]],
+  // Eurasia (perimeter traced clockwise from Iberia)
+  [[-10, 36], [-2, 44], [-4, 48], [0, 51], [5, 53], [8, 57], [10, 59], [18, 56], [21, 55], [24, 59], [28, 60], [30, 62], [25, 65], [20, 70], [30, 70], [40, 67], [50, 69], [60, 70], [70, 72], [80, 73], [90, 75], [100, 76], [110, 76], [120, 73], [130, 72], [140, 72], [150, 70], [160, 68], [170, 66], [178, 65], [170, 62], [162, 60], [158, 53], [152, 49], [146, 44], [142, 40], [138, 37], [133, 35], [129, 34], [127, 36], [126, 39], [122, 38], [120, 34], [118, 31], [115, 27], [112, 22], [109, 18], [106, 13], [104, 9], [101, 7], [100, 10], [98, 14], [96, 16], [93, 19], [91, 22], [88, 22], [86, 20], [84, 18], [82, 16], [80, 13], [77, 10], [75, 13], [73, 18], [71, 21], [68, 23], [66, 25], [62, 25], [59, 25], [57, 26], [56, 27], [54, 27], [52, 28], [50, 29], [48, 30], [46, 29], [44, 29], [42, 28], [40, 30], [38, 32], [36, 36], [33, 36], [30, 36], [27, 37], [24, 38], [22, 38], [20, 40], [18, 40], [16, 41], [14, 42], [12, 44], [10, 44], [8, 44], [5, 43], [3, 42], [0, 40], [-2, 37], [-6, 36], [-9, 36]],
+  // Australia
+  [[113, -22], [114, -28], [115, -34], [118, -35], [124, -33], [129, -32], [132, -32], [135, -35], [138, -35], [140, -38], [144, -38], [147, -39], [150, -37], [153, -32], [153, -27], [151, -24], [148, -20], [146, -19], [144, -15], [142, -11], [140, -17], [139, -17], [136, -15], [135, -12], [132, -12], [130, -13], [127, -14], [124, -16], [121, -18], [118, -20], [115, -21]],
+  // UK, Japan, New Zealand, Madagascar, Sumatra, Borneo, New Guinea
+  [[-5, 50], [-3, 53], [-5, 56], [-3, 58], [-1, 57], [0, 53], [1, 51], [-2, 50]],
+  [[130, 31], [132, 33], [135, 34], [138, 35], [140, 38], [141, 41], [143, 43], [145, 44], [142, 44], [140, 40], [139, 37], [136, 35], [133, 34], [131, 32]],
+  [[167, -45], [170, -43], [173, -41], [175, -38], [177, -38], [175, -40], [172, -43], [168, -46]],
+  [[44, -16], [47, -15], [50, -16], [49, -20], [46, -24], [44, -25], [43, -21]],
+  [[95, 5], [98, 2], [101, -1], [104, -4], [106, -6], [103, -3], [100, 1], [97, 4]],
+  [[109, 1], [111, 3], [114, 4], [117, 2], [119, -1], [117, -3], [114, -3], [111, -2], [109, 0]],
+  [[131, -1], [134, -3], [137, -4], [141, -5], [145, -6], [148, -8], [150, -9], [147, -9], [144, -8], [141, -6], [138, -4], [135, -2], [132, -1]],
+];
+// [lon, lat, vertical nudge] — nudges keep adjacent pins legible.
+const PINS: [number, number, number][] = [
+  [-3.7, 40.4, 0], [51.5, 25.5, -12], [11.3, 44.5, 0], [56.5, 26.5, 12],
+  [121.6, 25.0, -12], [96.2, 16.8, 0], [120.6, 18.2, 12], [34.5, 31.5, 8],
+  [34.8, 32.1, -8], [-78.5, -0.2, 6], [-80.6, 28.4, -6], [172.6, -43.5, -3], [25.1, 35.3, -10],
+];
+function drawMap(): void {
+  put(12, 714, "WHERE IT HAPPENED — 13 PLACES", "sansbold", 10, INK);
+  block(12, MAP_Y, MAP_W, MAP_H, OCEAN);
+  for (const mass of LANDMASSES) {
+    const pts: [number, number][] = mass.map(([lo, la]) => [Math.round(mx(lo)), Math.round(my(la))]);
+    polyfill(pts, LAND);
+    polyline(pts, LANDLINE);
   }
-  chipsWidth += (REGION_CHIPS.length - 1) * 5;
-  if (chipsWidth > 1000) overflows++;
-  let chipX = Math.round((PAGE_W - chipsWidth) / 2);
-  for (const chip of REGION_CHIPS) {
-    const label = chip.name + " " + chip.count;
-    const cw = measureText(label, "sansbold", 11) + 12;
-    fillRect(chipX, 148, cw, 18, REGION_COLOURS[chip.name]);
-    drawText(chipX + 6, 161, label, "sansbold", 11, SNOW);
-    chipX += cw + 5;
-  }
+  frame(12, MAP_Y, MAP_W, MAP_H, 1, GREY);
+  PINS.forEach(([lo, la, dy], i) => {
+    const cx = mx(lo), cy = my(la) + dy;
+    disc(cx, cy, 6, RED);
+    ring(cx, cy, 6, WHITE);
+    putCentred(cx, cy + 3, String(i + 1), "sansbold", 8, WHITE);
+  });
+  put(12, 788, "1 Madrid · 2 Lusail · 3 Bologna · 4 Hormuz · 5 Taipei · 6 Yangon · 7 Ilocos Norte", "sans", 10, INK);
+  put(12, 800, "8 Gaza City · 9 Tel Aviv · 10 Quito · 11 Cape Canaveral · 12 Christchurch · 13 Heraklion", "sans", 10, INK);
 }
 
-function paintTimeline(): void {
-  // UTC strip
-  fillRect(12, 172, PAGE_W - 24, 20, BAND);
-  const timeW = measureText(TIMELINE, "sansbold", 12);
-  if (timeW > PAGE_W - 40) overflows++;
-  drawTextCentred(PAGE_W / 2, 186, TIMELINE, "sansbold", 12, SNOW);
+// ---- date-check box ----
+function drawDateCheck(): void {
+  frame(476, 706, 536, 100, 2, RED);
+  put(484, 722, "DATE CHECK — SUNDAY 29 NOVEMBER 2026", "sansbold", 12, RED);
+  DATECHECK.forEach((line, i) => put(484, 736 + i * 11, line, "sans", 10.5, INK));
 }
 
-function paintLeads(): void {
-  // Three lead stories plus the numbers panel beside them. The band was
-  // shifted up 4px to make room for the four-line date-check box at
-  // the bottom.
-  const leadW = 244;
-  for (let i = 0; i < 3; i++) {
-    paintLeadCell(12 + i * (leadW + 8), 196, leadW, LEAD_STORIES[i]);
-  }
-  paintFiguresPanel(12 + 3 * (leadW + 8), 196, leadW, 304);
-}
-
-function paintMids(): void {
-  // Ten mid stories, two rows of five.
-  for (let i = 0; i < 10; i++) {
-    const row = Math.floor(i / 5);
-    const col = i % 5;
-    paintMidCell(12 + col * 202, 510 + row * 164, 190, MID_STORIES[i]);
+// ---- briefs (17, two columns, every one sourced) ----
+function drawBriefs(): void {
+  put(12, 824, "THE REST OF THE DAY — 17 MORE STORIES", "sansbold", 12, INK);
+  block(12, 830, 1000, 2, RED);
+  const left = BRIEFS.slice(0, 9), right = BRIEFS.slice(9);
+  const cols: [Brief[], number][] = [[left, 12], [right, 524]];
+  for (const [list, x] of cols) {
+    list.forEach((b, i) => {
+      const y = 850 + i * 19;
+      disc(x + 3, y - 4, 2, RED);
+      const w = put(x + 10, y, b.text, "sans", 13, INK);
+      put(x + 10 + w + 4, y, "(" + b.src + ")", "sans", 11, GREY);
+    });
   }
 }
 
-function paintBriefs(): void {
-  // Briefs header
-  drawText(12, 848, "ALSO ON SUNDAY 29 NOVEMBER — 27 MORE STORIES, BY REGION", "serif", 15, SIGNAL);
-  // Briefs, three columns by nine rows. Column pitch 234 (the map still
-  // starts at x=712; the longest third-column brief ends at about 710),
-  // and every brief prints its source after the text.
-  for (let i = 0; i < 27; i++) {
-    const item = BRIEF_ITEMS[i];
-    const column = Math.floor(i / 9);
-    const row = i % 9;
-    const cellX = 12 + column * 234;
-    const cellY = 864 + row * 12;
-    const numW = drawText(cellX, cellY, String(item.id), "sansbold", 12, SIGNAL);
-    const textW = drawText(cellX + numW + 4, cellY, item.line, "sans", 12, SOOT);
-    drawText(cellX + numW + 4 + textW, cellY, " (" + item.source + ")", "sans", 10, ASH);
-    if (
-      measureText(item.line, "sans", 12) +
-        measureText(" (" + item.source + ")", "sans", 10) >
-      234 - measureText(String(item.id), "sansbold", 12) - 4 - 2
-    ) {
-      overflows++;
-    }
+// ---- footer: how-sure key + sources ----
+function drawFooter(): void {
+  let x = 12;
+  x += put(x, 1014, "HOW SURE:", "sansbold", 9, INK);
+  const keys: [string, RGB][] = [["OFFICIAL", [15, 122, 61]], ["REPORTED", [31, 95, 168]], ["CLAIM", RED]];
+  for (const [label, col] of keys) {
+    block(x + 8, 1006, 8, 8, col);
+    x += put(x + 20, 1014, label, "sans", 9, INK) + 20;
   }
+  put(x + 8, 1014, "·  Sources: Reuters · AP · BBC · CEC · Yonhap · Al Jazeera · NASA · FIA · ATP · Cricbuzz", "sans", 9, GREY);
 }
 
-function paintMapPanel(): void {
-  // Map panel
-  fillRect(712, 840, 300, 120, CREAM);
-  fillRect(712, 840, 300, 1, SOOT);
-  fillRect(712, 959, 300, 1, SOOT);
-  fillRect(712, 840, 1, 120, SOOT);
-  fillRect(1011, 840, 1, 120, SOOT);
-  drawText(722, 852, "WHERE IT HAPPENED", "sansbold", 11, SIGNAL);
-  const pinCap = "PINS 1–13";
-  drawText(1002 - measureText(pinCap, "sans", 10), 852, pinCap, "sans", 10, ASH);
-  paintMap(722, 858, 280, 100);
-}
+// ---- build ----
+drawTop();
+drawChips();
+drawUtc();
+drawHeroes();
+drawNumbers();
+drawMids();
+drawMap();
+drawDateCheck();
+drawBriefs();
+drawFooter();
 
-function paintDateCheck(): void {
-  // Date-check box: taller, 52px, four lines. The LEFT OUT list grew to
-  // nine items and no longer fits one line, so it runs over two.
-  fillRect(12, 964, 1000, 52, CREAM);
-  fillRect(12, 964, 1000, 1, SIGNAL);
-  fillRect(12, 1015, 1000, 1, SIGNAL);
-  fillRect(12, 964, 1, 52, SIGNAL);
-  fillRect(1011, 964, 1, 52, SIGNAL);
-  drawText(20, 975, "DATE CHECK — SUNDAY 29 NOVEMBER 2026", "sansbold", 12, SIGNAL);
-  const leftOutA = "LEFT OUT — not 29 Nov: Kyiv bridges hit Fri 20 Nov · Kohli 135, India beat SA Sun 30 Nov · Macy's parade Sat 28 · Alaves 2–1 Real Madrid Sat 28";
-  const leftOutB = "Man Utd 0–4 Brentford Sat 28 · EU plug-in hybrid delay Sat 28 · Argentina Falklands bid · Peru helicopter crash · Costa Rica bars UN rapporteur · Albania protests";
-  const notYet = "NOT YET: Cygnus launch 15:47 UTC · F1 Qatar GP 16:00 UTC · Davis Cup final 14:00 UTC · Spain results ~20:00 UTC · Ecuador results eve · Netanyahu–Eisenkot 10:00";
-  if (measureText(leftOutA, "sans", 11) > 984) overflows++;
-  if (measureText(leftOutB, "sans", 11) > 984) overflows++;
-  if (measureText(notYet, "sans", 11) > 984) overflows++;
-  drawText(20, 986, leftOutA, "sans", 11, SOOT);
-  drawText(20, 997, leftOutB, "sans", 11, SOOT);
-  drawText(20, 1008, notYet, "sans", 11, SOOT);
-}
-
-function paintFooter(): void {
-  // Footer: HOW SURE legend plus the source list.
-  let footX = 12;
-  footX += drawText(footX, 1021, "HOW SURE:", "sansbold", 10, SOOT) + 6;
-  for (const name of ["OFFICIAL", "REPORTED", "CLAIM"]) {
-    paintFlagSwatch(footX, 1013, 8, name);
-    footX += 11;
-    footX += drawText(footX, 1021, name, "sans", 10, SOOT) + 10;
-  }
-  drawText(
-    footX,
-    1021,
-    "· Sources: Reuters · AP · BBC · CEC · Yonhap · TRT · Al Jazeera · Xinhua · USGS",
-    "sans",
-    10,
-    ASH,
-  );
-}
-
-function main(): void {
-  fillRect(0, 0, PAGE_W, PAGE_H, CREAM);
-  paintMasthead();
-  paintChips();
-  paintTimeline();
-  paintLeads();
-  paintMids();
-  paintBriefs();
-  paintMapPanel();
-  paintDateCheck();
-  paintFooter();
-  // Write the output.
-  const image = encodePng();
-  mkdirSync("/output", { recursive: true });
-  writeFileSync("/output/entry.png", image);
-  console.log("STORIES: " + (LEAD_STORIES.length + MID_STORIES.length + BRIEF_ITEMS.length));
-  console.log("TRUNCATIONS: " + overflows);
-  console.log("BYTES: " + image.length);
-}
-
-main();
+const png = encodePNG();
+mkdirSync("/output", { recursive: true });
+writeFileSync("/output/entry.png", png);
+console.log(`STORIES: ${HEROES.length + MIDS.length + BRIEFS.length}`);
+console.log(`TRUNCATIONS: ${truncations}`);
+console.log(`BYTES: ${png.length}`);
